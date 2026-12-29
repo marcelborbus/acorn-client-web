@@ -1,0 +1,27 @@
+{
+  "folders": [
+    {
+      "name": "acorn-client",
+      "path": "."
+    },
+    {
+      "name": "acorn-core",
+      "path": "crates/acorn-core"
+    },
+    {
+      "name": "acorn-linux-agent",
+      "path": "crates/acorn-linux-agent"
+    },
+    {
+      "name": "web",
+      "path": "apps/web"
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/target": true,
+      "**/node_modules": true,
+      "**/dist": true
+    }
+  }
+}

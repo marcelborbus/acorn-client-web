@@ -1,0 +1,49 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "rust: test workspace",
+      "type": "shell",
+      "command": "cargo test --workspace",
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "rust: build linux agent",
+      "type": "shell",
+      "command": "cargo build -p acorn-linux-agent",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "web: dev",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": { "cwd": "${workspaceFolder}/apps/web" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "web: test + typecheck + build",
+      "type": "shell",
+      "command": "npm test && npm run typecheck && npm run build",
+      "options": { "cwd": "${workspaceFolder}/apps/web" },
+      "group": "build",
+      "problemMatcher": ["$tsc"]
+    },
+    {
+      "label": "verify: differential (Swift golden <-> Rust <-> TS)",
+      "type": "shell",
+      "command": "node verification/run_diff.mjs",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "verify: live contract (acorn server + proxy)",
+      "type": "shell",
+      "command": "node verification/run_live_contract.mjs",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}

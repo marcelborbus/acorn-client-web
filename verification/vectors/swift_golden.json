@@ -1,0 +1,184 @@
+{
+  "description": "Golden vectors extracted from AC40/acorn-app Swift reference tests (ProtocolAndParsingTests.swift, SafetyTests.swift, CodeFence.swift, Coding.swift, TangramShapes.swift)",
+  "codeFences": [
+    { "line": "```rust", "testClose": "```", "expect": { "ok": true, "marks": "```", "info": "rust", "closes": true } },
+    { "line": "```rust", "testClose": "````", "expect": { "ok": true, "marks": "```", "info": "rust", "closes": true } },
+    { "line": "```rust", "testClose": "``", "expect": { "ok": true, "marks": "```", "info": "rust", "closes": false } },
+    { "line": "```rust", "testClose": "```rust", "expect": { "ok": true, "marks": "```", "info": "rust", "closes": false } },
+    { "line": "```ls -la```", "expect": { "ok": false } },
+    { "line": "  ~~~acorn  ", "testClose": "~~~", "expect": { "ok": true, "marks": "~~~", "info": "acorn", "closes": true } },
+    { "line": "  ~~~acorn  ", "testClose": "```", "expect": { "ok": true, "marks": "~~~", "info": "acorn", "closes": false } },
+    { "line": "not a fence", "expect": { "ok": false } }
+  ],
+  "rfc3339Parse": [
+    "1970-01-01T00:00:00Z",
+    "2026-12-18T09:00:00.123456789Z",
+    "2026-12-18T10:00:00+01:00",
+    "2026-12-18T04:00:00-05:00",
+    "2024-02-29T12:00:00Z",
+    "2026-02-29T00:00:00Z",
+    "2026-04-31T00:00:00Z",
+    "2026-13-01T00:00:00Z",
+    "not-a-date"
+  ],
+  "rfc3339ParseExpect": [
+    0,
+    1797584400123,
+    1797584400000,
+    1797584400000,
+    1709208000000,
+    null,
+    null,
+    null,
+    null
+  ],
+  "rfc3339Format": [
+    0,
+    1797584400123,
+    1709208000000
+  ],
+  "rfc3339FormatExpect": [
+    "1970-01-01T00:00:00.000Z",
+    "2026-12-18T09:00:00.123Z",
+    "2024-02-29T12:00:00.000Z"
+  ],
+  "screenGeometry": [
+    {
+      "displayBounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+      "backingScale": 2,
+      "points": [{ "x": 783.5, "y": 508.5 }, { "x": 0, "y": 0 }, { "x": 1567, "y": 1017 }, { "x": 99999, "y": -500 }],
+      "contains": [{ "x": 0, "y": 0 }, { "x": 1567, "y": 1017 }, { "x": 2000, "y": 10 }],
+      "expectNative": [3024, 1964],
+      "expectImage": [1568, 1018]
+    },
+    {
+      "displayBounds": { "x": -2560, "y": -129, "width": 2560, "height": 1440 },
+      "backingScale": 1,
+      "points": [{ "x": 100, "y": 50 }],
+      "contains": [{ "x": 1567, "y": 881 }, { "x": 1600, "y": 10 }],
+      "expectNative": [2560, 1440],
+      "expectImage": [1568, 882]
+    },
+    {
+      "displayBounds": { "x": 0, "y": 0, "width": 1280, "height": 800 },
+      "backingScale": 1,
+      "points": [{ "x": 10, "y": 20 }],
+      "contains": [{ "x": 1280, "y": 800 }, { "x": -2, "y": 0 }],
+      "expectNative": [1280, 800],
+      "expectImage": [1280, 800]
+    }
+  ],
+  "keyCombos": [
+    "cmd+shift+t",
+    "Cmd+T",
+    "enter",
+    "return",
+    "esc",
+    "tab",
+    "space",
+    "backspace",
+    "up",
+    "cmd+left",
+    "f5",
+    "F12",
+    "ctrl+alt+delete",
+    "ctrl-c",
+    "cmd+,",
+    "cmd++",
+    "cmd+plus",
+    "option+shift+/",
+    "cmd+shift",
+    "shift",
+    "cmd+foo",
+    "cmd+"
+  ],
+  "keyCombosExpect": [
+    { "ok": true, "keyCode": 17, "modifiers": 3 },
+    { "ok": true, "keyCode": 17, "modifiers": 1 },
+    { "ok": true, "keyCode": 36, "modifiers": 0 },
+    { "ok": true, "keyCode": 36, "modifiers": 0 },
+    { "ok": true, "keyCode": 53, "modifiers": 0 },
+    { "ok": true, "keyCode": 48, "modifiers": 0 },
+    { "ok": true, "keyCode": 49, "modifiers": 0 },
+    { "ok": true, "keyCode": 51, "modifiers": 0 },
+    { "ok": true, "keyCode": 126, "modifiers": 16 },
+    { "ok": true, "keyCode": 123, "modifiers": 17 },
+    { "ok": true, "keyCode": 96, "modifiers": 16 },
+    { "ok": true, "keyCode": 111, "modifiers": 16 },
+    { "ok": true, "keyCode": 51, "modifiers": 12 },
+    { "ok": true, "keyCode": 8, "modifiers": 8 },
+    { "ok": true, "keyCode": 43, "modifiers": 1 },
+    { "ok": true, "keyCode": 24, "modifiers": 3 },
+    { "ok": true, "keyCode": 24, "modifiers": 3 },
+    { "ok": true, "keyCode": 44, "modifiers": 6 },
+    { "ok": false, "errorCode": "only_modifiers" },
+    { "ok": false, "errorCode": "only_modifiers" },
+    { "ok": false, "errorCode": "unknown_key" },
+    { "ok": false, "errorCode": "unknown_key" }
+  ],
+  "keySequences": [
+    "cmd+a  cmd+c\tenter",
+    "   "
+  ],
+  "keySequencesExpect": [
+    { "ok": true, "count": 3, "descriptions": ["⌘A", "⌘C", "↩"] },
+    { "ok": false, "errorCode": "empty" }
+  ],
+  "tangramShapes": [
+    { "named": "boot", "expect": "acorn" },
+    { "named": "fox", "expect": "fox" },
+    { "named": "unknown-shape", "expect": null },
+    { "seed": 0, "colors": ["#7C5CFF", "#FF6FB5", "#FFB347"], "expect": "fox" },
+    { "seed": 11, "colors": ["#D97706", "#92400E", "#FDE68A"], "expect": "acorn" },
+    { "seed": 16, "expect": "fox" },
+    { "seed": -1, "expect": "owl" }
+  ],
+  "serverProofs": [
+    { "token": "test-device-token-1", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" },
+    { "token": "acorn-linux-client-verify", "nonce": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=" }
+  ],
+  "commands": [
+    { "action": "click", "params": { "x": "12.6", "y": " 3 ", "count": "1.6" }, "expectOk": true, "expectSummary": "Double-clicked at 13, 3" },
+    { "action": "click", "params": { "x": "nan", "y": 1 }, "expectOk": false, "expectCode": "invalid_params" },
+    { "action": "click", "params": { "x": 1, "y": 1, "button": "side" }, "expectOk": false, "expectCode": "invalid_params" },
+    { "action": "type", "params": { "text": "my-secret-password" }, "expectOk": true, "expectSummary": "Typed 18 characters" },
+    { "action": "scroll", "params": { "x": 1, "y": 1 }, "expectOk": false, "expectCode": "invalid_params" },
+    { "action": "ui_press", "params": { "app": "Mail", "query": "Send", "action": "explode" }, "expectOk": false, "expectCode": "invalid_params" },
+    { "action": "ui_press", "params": { "app": "Mail" }, "expectOk": false, "expectCode": "invalid_params" },
+    { "action": "ui_tree", "params": {}, "expectOk": false, "expectCode": "invalid_params" }
+  ],
+  "windowPicks": [
+    {
+      "app": "Mail",
+      "windowRef": null,
+      "windows": [
+        { "title": "Inbox", "isOnScreen": true, "area": 100 },
+        { "title": "Draft", "isOnScreen": false, "area": 900 },
+        { "title": "Rules", "isOnScreen": true, "area": 400 }
+      ],
+      "expectOk": true,
+      "expectIndex": 2
+    },
+    {
+      "app": "Mail",
+      "windowRef": { "title": "draf" },
+      "windows": [
+        { "title": "Inbox", "isOnScreen": true, "area": 100 },
+        { "title": "Draft", "isOnScreen": false, "area": 900 },
+        { "title": "Rules", "isOnScreen": true, "area": 400 }
+      ],
+      "expectOk": true,
+      "expectIndex": 1
+    },
+    {
+      "app": "Mail",
+      "windowRef": { "title": "Budget" },
+      "windows": [
+        { "title": "Inbox", "isOnScreen": true, "area": 100 },
+        { "title": "Draft", "isOnScreen": false, "area": 900 }
+      ],
+      "expectOk": false,
+      "expectCode": "not_found"
+    }
+  ]
+}

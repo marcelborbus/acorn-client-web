@@ -1,0 +1,22 @@
+{
+  "editor.formatOnSave": true,
+  "rust-analyzer.linkedProjects": [
+    "./Cargo.toml"
+  ],
+  "rust-analyzer.cargo.allFeatures": true,
+  "rust-analyzer.check.command": "clippy",
+  "typescript.tsdk": "apps/web/node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+  "files.associations": {
+    "*.wgsl": "wgsl"
+  },
+  "files.exclude": {
+    "target": true,
+    "apps/web/node_modules": true,
+    "apps/web/dist": true,
+    "**/*.log": true,
+    "**/.DS_Store": true,
+    "tmp": true,
+    "**/.mcp.json": true
+  }
+}

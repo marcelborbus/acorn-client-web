@@ -1,0 +1,364 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Room,
+  RoomEvent,
+  createLocalAudioTrack,
+  type LocalAudioTrack,
+  type RemoteParticipant,
+} from 'livekit-client';
+import { Hand, Mic, MicOff, PhoneOff, Radio, X } from 'lucide-react';
+import type { Bot, VoiceSession } from '../api/types.ts';
+import { TangramAvatar } from '../components/TangramAvatar.tsx';
+
+export type VoiceMode = 'hands-free' | 'name-only' | 'push-to-talk';
+
+export interface VoiceModeModalProps {
+  open: boolean;
+  bot: Bot | null;
+  threadId: string | null;
+  demoMode: boolean;
+  onClose: () => void;
+  onStartVoice: (threadId: string) => Promise<VoiceSession>;
+}
+
+interface CaptionLine {
+  id: string;
+  speaker: string;
+  text: string;
+}
+
+export function VoiceModeModal({
+  open,
+  bot,
+  threadId,
+  demoMode,
+  onClose,
+  onStartVoice,
+}: VoiceModeModalProps) {
+  const [connected, setConnected] = useState(false);
+  const [isDemoSim, setIsDemoSim] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [mode, setMode] = useState<VoiceMode>('hands-free');
+  const [pttHeld, setPttHeld] = useState(false);
+  const [agentState, setAgentState] = useState<string>('listening');
+  const [activity, setActivity] = useState<string>('idle');
+  const [captions, setCaptions] = useState<CaptionLine[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const roomRef = useRef<Room | null>(null);
+  const localTrackRef = useRef<LocalAudioTrack | null>(null);
+  const agentIdentityRef = useRef<string | null>(null);
+
+  const sendRpc = useCallback(
+    async (method: string, payload: Record<string, unknown> = {}) => {
+      const room = roomRef.current;
+      const target = agentIdentityRef.current;
+      if (!room || !target) return;
+      try {
+        await room.localParticipant.performRpc({
+          destinationIdentity: target,
+          method,
+          payload: JSON.stringify(payload),
+        });
+      } catch {
+        // RPC may not be registered on older agents; ignore gracefully.
+      }
+    },
+    [],
+  );
+
+  const disconnect = useCallback(async () => {
+    try {
+      localTrackRef.current?.stop();
+      localTrackRef.current = null;
+      await roomRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    roomRef.current = null;
+    agentIdentityRef.current = null;
+    setConnected(false);
+    setPttHeld(false);
+  }, []);
+
+  const appendCaption = useCallback((speaker: string, text: string) => {
+    setCaptions((prev) => [
+      ...prev.slice(-18),
+      { id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, speaker, text },
+    ]);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !bot) {
+      void disconnect();
+      return;
+    }
+
+    let cancelled = false;
+    setError(null);
+    setCaptions([]);
+    setAgentState('connecting');
+    setActivity('joining');
+
+    const start = async () => {
+      if (demoMode) {
+        setIsDemoSim(true);
+        setConnected(true);
+        setAgentState('listening');
+        setActivity('ready (demo simulation)');
+        appendCaption(bot.name, `Hi! Voice Mode is running in Demo simulation. Hold Space for PTT, press M to mute, or Esc to exit.`);
+        return;
+      }
+
+      try {
+        if (!threadId) {
+          throw new Error('No active thread selected.');
+        }
+        const session = await onStartVoice(threadId);
+        if (cancelled) return;
+        const room = new Room();
+        roomRef.current = room;
+
+        room.on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
+          if (changed['lk.agent.state']) {
+            setAgentState(changed['lk.agent.state']);
+            agentIdentityRef.current = participant.identity;
+          }
+          if (changed['acorn.activity']) {
+            setActivity(changed['acorn.activity']);
+          }
+        });
+
+        room.on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
+          if (p.attributes['lk.agent.state']) {
+            agentIdentityRef.current = p.identity;
+            setAgentState(p.attributes['lk.agent.state']);
+          }
+        });
+
+        room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
+          const text = segments.map((s) => s.text).join(' ').trim();
+          if (text) {
+            appendCaption(participant?.name || participant?.identity || bot.name, text);
+          }
+        });
+
+        await room.connect(session.url, session.token);
+        const track = await createLocalAudioTrack({
+          echoCancellation: true,
+          noiseSuppression: true,
+        });
+        localTrackRef.current = track;
+        await room.localParticipant.publishTrack(track);
+
+        if (!cancelled) {
+          setIsDemoSim(false);
+          setConnected(true);
+          setAgentState('listening');
+          setActivity('connected');
+          await sendRpc('acorn.mode', { mode });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to reach LiveKit room.');
+          setIsDemoSim(true);
+          setConnected(true);
+          setAgentState('listening');
+          setActivity('demo fallback');
+          appendCaption(bot.name, 'No LiveKit room available — switched to local interactive simulation.');
+        }
+      }
+    };
+
+    void start();
+
+    return () => {
+      cancelled = true;
+      void disconnect();
+    };
+  }, [open, bot, threadId, demoMode, onStartVoice, disconnect, appendCaption, sendRpc, mode]);
+
+  const toggleMute = useCallback(async () => {
+    const next = !muted;
+    setMuted(next);
+    if (localTrackRef.current) {
+      if (next) await localTrackRef.current.mute();
+      else await localTrackRef.current.unmute();
+    }
+  }, [muted]);
+
+  const changeMode = useCallback(
+    async (next: VoiceMode) => {
+      setMode(next);
+      if (isDemoSim) {
+        setActivity(`mode: ${next}`);
+      } else {
+        await sendRpc('acorn.mode', { mode: next });
+      }
+    },
+    [isDemoSim, sendRpc],
+  );
+
+  const handlePttStart = useCallback(() => {
+    if (pttHeld) return;
+    setPttHeld(true);
+    setAgentState('listening');
+    setActivity('push-to-talk active');
+    if (!isDemoSim) {
+      void sendRpc('acorn.ptt.start');
+    }
+  }, [pttHeld, isDemoSim, sendRpc]);
+
+  const handlePttEnd = useCallback(() => {
+    if (!pttHeld) return;
+    setPttHeld(false);
+    setActivity('processing');
+    if (isDemoSim && bot) {
+      setAgentState('thinking');
+      window.setTimeout(() => {
+        setAgentState('speaking');
+        appendCaption(bot.name, 'Got your push-to-talk utterance in Demo Mode.');
+        window.setTimeout(() => setAgentState('listening'), 1200);
+      }, 450);
+    } else {
+      void sendRpc('acorn.ptt.end');
+    }
+  }, [pttHeld, isDemoSim, bot, sendRpc, appendCaption]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        void toggleMute();
+      } else if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        handlePttStart();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handlePttEnd();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [open, onClose, toggleMute, handlePttStart, handlePttEnd]);
+
+  if (!open || !bot) return null;
+
+  const avatarState =
+    agentState === 'speaking'
+      ? 'speaking'
+      : agentState === 'thinking'
+        ? 'thinking'
+        : pttHeld
+          ? 'working'
+          : 'idle';
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong style={{ fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Radio size={16} color="var(--accent)" />
+            Voice Mode — {bot.name}
+          </strong>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        {error ? <div className="error-banner" style={{ marginTop: 10 }}>{error}</div> : null}
+
+        <div className="voice-center">
+          <TangramAvatar
+            shape={bot.shape}
+            colors={bot.colors}
+            seed={bot.seed}
+            state={avatarState}
+            size={128}
+          />
+          <div className="badge-row" style={{ justifyContent: 'center' }}>
+            <sl-badge variant={connected ? 'success' : 'neutral'}>
+              {isDemoSim ? 'LiveKit Demo Simulation' : connected ? 'LiveKit Connected' : 'Connecting…'}
+            </sl-badge>
+            <sl-badge variant="primary">lk.agent.state: {agentState}</sl-badge>
+            <sl-badge variant="neutral">acorn.activity: {activity}</sl-badge>
+          </div>
+
+          <div className="theme-chips" style={{ marginTop: 4 }}>
+            {(['hands-free', 'name-only', 'push-to-talk'] as VoiceMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`chip ${mode === m ? 'active' : ''}`}
+                onClick={() => void changeMode(m)}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+
+          <div className="voice-captions">
+            {captions.length === 0 ? (
+              <span style={{ color: 'var(--text-muted)' }}>Waiting for transcription…</span>
+            ) : (
+              captions.map((line) => (
+                <div key={line.id} style={{ marginBottom: 4 }}>
+                  <strong>{line.speaker}:</strong> {line.text}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+            <button
+              type="button"
+              className={`btn ${muted ? 'btn-danger' : ''}`}
+              onClick={() => void toggleMute()}
+            >
+              {muted ? <MicOff size={15} /> : <Mic size={15} />}
+              {muted ? 'Unmute (M)' : 'Mute (M)'}
+            </button>
+
+            <button
+              type="button"
+              className={`btn ${pttHeld ? 'btn-primary' : ''}`}
+              onMouseDown={handlePttStart}
+              onMouseUp={handlePttEnd}
+              onMouseLeave={handlePttEnd}
+            >
+              <Hand size={15} />
+              Hold to Talk (Space)
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setAgentState('listening');
+                setActivity('interrupted');
+                if (!isDemoSim) void sendRpc('acorn.interrupt');
+              }}
+            >
+              Interrupt
+            </button>
+
+            <button type="button" className="btn btn-danger" onClick={onClose}>
+              <PhoneOff size={15} /> Hang up (Esc)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

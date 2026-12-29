@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug acorn-linux-agent",
+      "cargo": {
+        "args": ["build", "--bin=acorn-linux-agent", "--package=acorn-linux-agent"]
+      },
+      "args": ["--server", "http://127.0.0.1:7777", "--listen", "127.0.0.1:7780"],
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "type": "chrome",
+      "request": "launch",
+      "name": "Launch Web Client (Vite)",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/apps/web"
+    }
+  ]
+}

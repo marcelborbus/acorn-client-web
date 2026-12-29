@@ -1,0 +1,45 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Rust tests & build
+        run: cargo test --workspace && cargo build -p acorn-linux-agent
+      - name: Web client tests, typecheck & build
+        working-directory: apps/web
+        run: npm ci && npm test && npm run typecheck && npm run build
+      - name: Cross-language differential verification
+        run: node verification/run_diff.mjs
+
+  kani:
+    name: kani (${{ matrix.harness }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Open proofs may fail; see the README.
+    continue-on-error: ${{ matrix.open }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { harness: verify_safety_kill_switch_never_bypassed, open: false }
+          - { harness: verify_safety_cooldown_blocks_until_expiry, open: false }
+          - { harness: verify_safety_self_pid_always_refused, open: false }
+          - { harness: verify_command_limits_enforced, open: false }
+          - { harness: verify_safety_log_bounded_300, open: true }
+          - { harness: verify_screen_geometry_clamped_in_bounds, open: true }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1.0
+        with:
+          args: -p acorn-core --harness ${{ matrix.harness }}
