@@ -222,6 +222,8 @@ node verification/run_live_contract.mjs   # set ACORN_BIN if acorn is not in ~/.
 
 ## Attribution & License
 
-[AGPL-3.0-or-later](LICENSE). Protocol logic, safety rules, test values, avatar geometry and the visual design are ported from or modelled on [AC40/acorn-app](https://github.com/AC40/acorn-app), copyright © 2026 Aaron Richter, licensed under AGPL-3.0.
+[AGPL-3.0-only](LICENSE). Protocol logic, safety rules, test values, avatar geometry and the visual design are ported from or modelled on [AC40/acorn-app](https://github.com/AC40/acorn-app), copyright © 2026 Aaron Richter, licensed under AGPL-3.0.
+
+**Changes:** on 2026-12-29, Marcel Borbus ported these parts from Swift to Rust and TypeScript and adapted them for browsers and Linux. This is a modified, unofficial version, not the original Acorn.
 
 Please report problems with this client here, not to the Acorn project.
