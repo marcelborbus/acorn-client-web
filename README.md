@@ -1,28 +1,93 @@
-# acorn-client-web
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="acorn-client-web">
+</p>
 
-**An unofficial, work-in-progress web client and Linux companion for [Acorn](https://github.com/AC40/acorn-app).**
+<h1 align="center">acorn-client-web</h1>
 
-> **All credit for Acorn goes to [Aaron Richter (AC40)](https://github.com/AC40) and the Acorn contributors.** The product, server, protocol, design, avatars and safety rules are theirs. This is an add-on that lets you reach an Acorn server from a browser on Linux. It is not a replacement for Acorn or its Mac and iPhone apps, it takes no credit for them, and it is not affiliated with or endorsed by the author.
+<p align="center">
+  <strong>An unofficial web client and Linux companion for <a href="https://github.com/AC40/acorn-app">Acorn</a>. Work in progress.</strong>
+</p>
 
-You need a running Acorn server, unmodified. Get it, and the official apps, from [AC40/acorn-app](https://github.com/AC40/acorn-app). This client was developed against Acorn 0.4.4.
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#what-it-looks-like">Screens</a> ·
+  <a href="#macos-native-features-and-their-linux-replacements">Mac vs. Linux</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#verification">Verification</a> ·
+  <a href="https://github.com/AC40/acorn-app">Original Acorn</a>
+</p>
 
-## Status: WIP
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light.png">
+    <img src="assets/screenshots/hero-light.png" width="880" alt="The web client showing a bot thread, approval card, memory, routines and files">
+  </picture>
+</p>
 
-Usable for trying things out, not for relying on. Most of the code was written with AI coding agents and has not had a full human review. The Linux companion can run shell commands and write files when computer use is enabled, so treat it with care.
+[Acorn](https://github.com/AC40/acorn-app) gives your AI bots a permanent home on a machine you control, with native apps for Mac and iPhone. This add-on lets you reach the same, unmodified Acorn server from a browser on Linux.
 
-### How close is it to the Mac app?
+> [!IMPORTANT]
+> **All credit for Acorn goes to [Aaron Richter (AC40)](https://github.com/AC40) and the Acorn contributors.** The product, server, protocol, design, avatars and safety rules are theirs. This is an add-on, not a replacement for Acorn or its apps. It takes no credit for them and is not affiliated with or endorsed by the author.
 
-There is no single honest parity number, so here are the ones we have:
+---
 
-| Measure | Result | What it means |
-|---|---|---|
-| Differential tests | **256/256 checks match** | Parity is only claimed for the small pure-logic parts listed under [Verification](#verification). |
-| Server API coverage | **about 75%** (253 of 335 routes) | Client-facing routes in the 0.4.4 server whose path appears in the web client. Counted by a text match on paths, so it is approximate, and it does not show that a feature works. |
-| Feature parity with the Mac app | **not measured** | An early estimate was 20-25%, before most screens were added. It has not been redone. The UI has not been differentially tested against the Mac app. |
+## Quick Start
 
-Not wired up, among others: chat list sections and pins, link previews, event sources, sharing bots, parts of meetings (pause/resume, transcript editing, export), and uploading or fetching offsite backups. Apple-only integrations are out of scope.
+### 1. Run an Acorn server
 
-### macOS-native features and their Linux replacements
+Follow the [Acorn quick start](https://github.com/AC40/acorn-app#quick-start). This client was developed against Acorn 0.4.4.
+
+### 2. Build and start the client
+
+You need Rust and Node.js 24:
+
+```bash
+git clone https://github.com/marcelborbus/acorn-client-web && cd acorn-client-web
+(cd apps/web && npm ci && npm run build)
+cargo run -p acorn-linux-agent -- --server http://127.0.0.1:7777 --listen 127.0.0.1:7780 --static-dir apps/web/dist
+```
+
+### 3. Pair
+
+Open `http://127.0.0.1:7780` and enter a pairing code from your server (`acorn pair`). Keep the client on `127.0.0.1`. To look around without a server, use demo mode.
+
+---
+
+## What It Looks Like
+
+All screenshots were taken in demo mode, with made-up data. They show the interface, not proof that every feature works; see [Status](#status) for that.
+
+### Connect your models
+
+Sign in to coding agents through ACP, or add API keys. Both worked when tried by hand.
+
+<p align="center">
+  <img src="assets/screenshots/brains.png" width="760" alt="Brains and Agents settings listing API-key providers">
+</p>
+
+### Linux companion
+
+A small Rust program next to the browser serves the client and runs computer-use commands, with an off switch, a Stop button and an action log. Linux support is partial, especially under Wayland.
+
+<p align="center">
+  <img src="assets/screenshots/linux-companion.png" width="760" alt="Linux companion settings with kill switch, allowed actions, audio devices and action log">
+</p>
+
+### Bots, avatars and themes
+
+Create bots with Acorn's tangram avatars, put them in groups, and switch between the *Acorn*, *Quiet* and *Glass* themes, modelled on the original.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/new-bot.png" alt="Creating a bot with tangram shapes and color palettes"></td>
+    <td width="50%"><img src="assets/screenshots/theme-glass.png" alt="The Glass theme in dark mode"></td>
+  </tr>
+</table>
+
+---
+
+## macOS-native features and their Linux replacements
 
 This is where the real trade-offs are. A browser cannot do everything a native Mac app can, and Wayland deliberately blocks some of the rest. "Built" means the code exists; only what is listed under [Tried by hand](#tried-by-hand) has been used for real.
 
@@ -51,6 +116,12 @@ This is where the real trade-offs are. A browser cannot do everything a native M
 | **Animated avatars** (Core Animation) | WebGPU, with a Canvas fallback | Built | WebGPU on Linux depends on browser and driver. |
 | **HTML pages from bots** (WKWebView) | Sandboxed `iframe` | Built, untested | |
 
+---
+
+## Status
+
+Usable for trying things out, not for relying on. Most of the code was written with AI coding agents and has not had a full human review. The Linux companion can run shell commands and write files when computer use is enabled, so treat it with care.
+
 ### Tried by hand
 
 | Area | Result |
@@ -70,6 +141,20 @@ This is where the real trade-offs are. A browser cannot do everything a native M
 - Computer use on Linux is partial. Under Wayland, pointer control is not supported and screenshots need `grim`. Under X11, input goes through `xdotool`. Reading or controlling background windows (`ui_tree`, `ui_press`, `ui_set_value`, window screenshots) is not implemented. Input has not been tested end to end.
 - There is no native desktop window; the companion is a background process that serves the web client.
 - The client pairs as `macos`, because the server only accepts `macos`, `ios` or `cli`.
+
+### How close is it to the Mac app?
+
+There is no single honest parity number, so here are the ones we have:
+
+| Measure | Result | What it means |
+|---|---|---|
+| Differential tests | **256/256 checks match** | Parity is only claimed for the small pure-logic parts listed under [Verification](#verification). |
+| Server API coverage | **about 75%** (253 of 335 routes) | Client-facing routes in the 0.4.4 server whose path appears in the web client. Counted by a text match on paths, so it is approximate, and it does not show that a feature works. |
+| Feature parity with the Mac app | **not measured** | An early estimate was 20-25%, before most screens were added. It has not been redone. The UI has not been differentially tested against the Mac app. |
+
+Not wired up, among others: chat list sections and pins, link previews, event sources, sharing bots, parts of meetings (pause/resume, transcript editing, export), and uploading or fetching offsite backups. Apple-only integrations are out of scope.
+
+---
 
 ## Verification
 
@@ -111,28 +196,20 @@ CI runs each proof separately, and the two open ones are allowed to fail. Proper
 - Get joining Google Meet working.
 - Redo the feature comparison with the Mac app screen by screen.
 
-## Layout
+---
+
+## Repository Layout
 
 | Path | Contents |
 |---|---|
 | `apps/web` | Browser client: React, TypeScript, Shoelace, LiveKit, WebGPU avatars with a Canvas fallback |
 | `crates/acorn-linux-agent` | Linux companion: serves the client, proxies the Acorn server (which sends no CORS headers), runs computer-use commands |
 | `crates/acorn-core` | Rust port of Acorn's pure logic, plus the Kani proofs |
+| `assets` | README images, taken in demo mode |
 | `verification` | Differential, live contract and browser checks |
 | `docs/MIGRATION_PLAN.md` | Original plan and design notes |
 
-## Try it
-
-You need Rust, Node.js 24 and a running Acorn server (default port 7777).
-
-```bash
-(cd apps/web && npm ci && npm run build)
-cargo run -p acorn-linux-agent -- --server http://127.0.0.1:7777 --listen 127.0.0.1:7780 --static-dir apps/web/dist
-```
-
-Open `http://127.0.0.1:7780` and enter a pairing code from your server. Keep it on `127.0.0.1`.
-
-Run the checks:
+## Development
 
 ```bash
 cargo test --workspace && cargo build -p acorn-linux-agent
@@ -141,7 +218,9 @@ node verification/run_diff.mjs
 node verification/run_live_contract.mjs   # set ACORN_BIN if acorn is not in ~/.local/bin
 ```
 
-## License and attribution
+---
+
+## Attribution & License
 
 [AGPL-3.0-or-later](LICENSE). Protocol logic, safety rules, test values, avatar geometry and the visual design are ported from or modelled on [AC40/acorn-app](https://github.com/AC40/acorn-app), copyright © 2026 Aaron Richter, licensed under AGPL-3.0.
 
