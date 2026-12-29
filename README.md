@@ -17,10 +17,39 @@ There is no single honest parity number, so here are the ones we have:
 | Measure | Result | What it means |
 |---|---|---|
 | Differential tests | **256/256 checks match** | Parity is only claimed for the small pure-logic parts listed under [Verification](#verification). |
-| Server API coverage | **about 74%** (248 of 335 routes) | Client-facing routes in the 0.4.4 server whose path appears in the web client. Counted by a text match on paths, so it is approximate, and it does not show that a feature works. |
+| Server API coverage | **about 75%** (253 of 335 routes) | Client-facing routes in the 0.4.4 server whose path appears in the web client. Counted by a text match on paths, so it is approximate, and it does not show that a feature works. |
 | Feature parity with the Mac app | **not measured** | An early estimate was 20-25%, before most screens were added. It has not been redone. The UI has not been differentially tested against the Mac app. |
 
 Not wired up, among others: chat list sections and pins, link previews, event sources, sharing bots, parts of meetings (pause/resume, transcript editing, export), and uploading or fetching offsite backups. Apple-only integrations are out of scope.
+
+### macOS-native features and their Linux replacements
+
+This is where the real trade-offs are. A browser cannot do everything a native Mac app can, and Wayland deliberately blocks some of the rest. "Built" means the code exists; only what is listed under [Tried by hand](#tried-by-hand) has been used for real.
+
+| Feature in the Mac app | Replacement here | State | Trade-off on Linux |
+|---|---|---|---|
+| **Computer use: screenshots** (ScreenCaptureKit) | `grim` | Partial | Needs a compositor that `grim` supports, which GNOME and KDE generally do not. No X11 screenshots. Portal ScreenCast is the likely way forward. |
+| **Computer use: mouse and shortcuts** (CGEvent) | `xdotool` | Partial, X11 only | Refused under Wayland. The RemoteDesktop portal could provide it, with a consent prompt. |
+| **Computer use: typing text** (CGEvent) | `wtype` or `ydotool` on Wayland, `xdotool` on X11 | Built, untested | Depends on the tool and the compositor. |
+| **Computer use: reading and controlling windows in the background** (Accessibility API) | None; AT-SPI2 planned | Missing | App support for AT-SPI2 varies, so it may never match the Mac. |
+| **Computer use: AppleScript** | None; bots are pointed to the shell | No equivalent | Linux has no common scripting layer across apps. |
+| **Computer use: shell, files, opening things** | Rust companion, `xdg-open` | Built, shell and files have automated tests | Runs with your user's rights. |
+| **Computer use: safety switch, Stop, action log** | Rust port of Acorn's rules, controlled from the web page | Built, core rules checked with Kani | No on-screen overlay and no system-wide stop key. |
+| **Voice mode** (LiveKit, native audio) | LiveKit in the browser | Not really usable yet | Echo cancellation is the browser's. No system-wide push-to-talk. |
+| **Dictation** (on-device speech recognition) | Browser recording, transcribed by the server | Works | Needs a transcription service set up on the server; not on-device. |
+| **Reading replies aloud** (system voices) | None in the UI | Missing | Server speech or the browser's voices could do it. |
+| **Recording calls** (Core Audio tap) | Microphone plus browser screen sharing with audio | Built, untested | You pick what to share each time, and browsers on Linux often offer only tab audio. PipeWire capture in the companion is planned. |
+| **Noticing that a call has started** | None | Missing | A web page cannot see other apps. The companion could watch PipeWire. |
+| **Notifications and Dock badge** | None on the desktop; `ntfy` can be configured | Missing | Web notifications are possible but only while the browser runs. |
+| **Menu bar item** | None | Missing | Needs a desktop wrapper; tray support differs between desktops. |
+| **Global hotkey for a quick message** | `Ctrl+K` inside the page only | Missing system-wide | Needs the companion or a wrapper, plus the GlobalShortcuts portal on Wayland. |
+| **Apple Calendar, Contacts, Mail, Notes, Messages** | Server-side mail (IMAP/SMTP) and CalDAV calendars | Partial, untested | No replacement for Notes, Messages or Contacts. |
+| **Shortcuts, Siri, Spotlight, widgets** | None | Out of scope | Apple-only. |
+| **Keychain for the device token** | Browser `localStorage` | Weaker | Not encrypted; anything running in the page can read it. The companion could use the Secret Service. |
+| **`acorn://` links** | None | Missing | Needs a registered desktop app. |
+| **Separate windows for chats and pages** | One browser page | Missing | |
+| **Animated avatars** (Core Animation) | WebGPU, with a Canvas fallback | Built | WebGPU on Linux depends on browser and driver. |
+| **HTML pages from bots** (WKWebView) | Sandboxed `iframe` | Built, untested | |
 
 ### Tried by hand
 
@@ -31,7 +60,7 @@ Not wired up, among others: chat list sections and pins, link previews, event so
 | Creating different agents and adding them to a group | Works |
 | Transcription | Works |
 | Sending messages | Works, but messages sometimes **look as if they were sent twice**. Cause not yet known. |
-| Voice mode | **Not really usable yet** |
+| Voice mode | **Not really usable yet.** From reading the code: the bot's audio track is never attached for playback, and a failed connection silently switches to a simulation instead of showing it clearly. |
 | Agent joining a Google Meet | **Struggled to join** |
 
 ### Not tested, or known not to work
@@ -53,7 +82,7 @@ Checked on 2026-12-29 against Acorn 0.4.4:
 | Differential checks | 256/256 match |
 | Live contract test against a real Acorn server | 13/13 pass |
 | Automated Chromium click-through | 18/18 passed during development, not rerun for this release |
-| Kani proofs | **4 of 6 passed** during development, 2 open |
+| Kani proofs | **4 of 6 pass** in CI on the published code, 2 open |
 
 **Differential checks** compare the Rust and TypeScript ports with expected values taken from Acorn's Swift tests and sources. The Swift code itself is not executed. They cover code fences, timestamps, screen geometry, key combos and avatar shapes. Computer commands and window picking are checked for Rust only. The server proof is compared between Rust and TypeScript only.
 
@@ -70,15 +99,16 @@ Checked on 2026-12-29 against Acorn 0.4.4:
 | `verify_safety_log_bounded_300`: the safety log stays bounded | **Open.** Has not finished. It also only tries capacities of 1 to 4, not the real 300. |
 | `verify_screen_geometry_clamped_in_bounds`: mapped points stay on the screen | **Open.** The solver reported a possible counterexample that has not been analysed, so this may be a real bug. |
 
-The passes come from the development run. A local rerun before publishing did not finish. CI runs each proof separately, and the two open ones are allowed to fail. Property tests also exercise these rules, but they sample inputs and are not proofs.
+CI runs each proof separately, and the two open ones are allowed to fail. Property tests also exercise these rules, but they sample inputs and are not proofs.
 
 ## Still to do
 
 - Finish `verify_safety_log_bounded_300`. The last local run was stopped after an hour without a result.
 - Analyse the possible counterexample in `verify_screen_geometry_clamped_in_bounds`, then fix the code or the proof.
-- Rerun all six Kani proofs on the published code.
+- Run the two open proofs overnight, watched, since they need hours and several GB of memory.
 - Find out why messages sometimes appear twice.
-- Get voice mode and joining Google Meet working.
+- Voice mode: play the bot's audio, and stop falling back to the simulation when a connection fails.
+- Get joining Google Meet working.
 - Redo the feature comparison with the Mac app screen by screen.
 
 ## Layout
