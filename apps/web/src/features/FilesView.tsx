@@ -170,6 +170,13 @@ export function FilesView({ client, bots, demoMode }: FilesViewProps) {
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState('');
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+
+  // Find Paths helper (for bot:<id> roots)
+  const [showFindPaths, setShowFindPaths] = useState(false);
+  const [findPathsInput, setFindPathsInput] = useState('');
+  const [findPathsBusy, setFindPathsBusy] = useState(false);
+  const [findPathsResult, setFindPathsResult] = useState<Record<string, unknown> | null>(null);
 
   // Selected file editor state
   const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null);
@@ -259,6 +266,64 @@ export function FilesView({ client, bots, demoMode }: FilesViewProps) {
     setSelectedFile(null);
     setRenamingPath(null);
     setStatusMsg(null);
+    setShowFindPaths(false);
+    setFindPathsResult(null);
+  };
+
+  const handleDownloadZip = async () => {
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      setStatusMsg(`Demo mode: would download ZIP for ${root}:${currentPath}.`);
+      return;
+    }
+    setDownloadingZip(true);
+    try {
+      const blob = await client.downloadFilesZip(root, currentPath);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const seg = currentPath === '/' ? root.replace(/:/g, '-') : currentPath.slice(currentPath.lastIndexOf('/') + 1);
+      a.href = url;
+      a.download = `${seg || 'files'}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMsg(`Downloaded ZIP for ${currentPath}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download folder ZIP.');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  const handleFindPaths = async () => {
+    if (!root.startsWith('bot:')) return;
+    const paths = findPathsInput
+      .split(/[\n,]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paths.length === 0) {
+      setError('Enter one or more paths to locate.');
+      return;
+    }
+    const botId = root.slice(4);
+    setError(null);
+    setFindPathsResult(null);
+    if (demoMode) {
+      const rootMap = demoFsRef.current[root] ?? {};
+      const found = paths.filter((p) => normalizePath(p) in rootMap);
+      setFindPathsResult({ botId, found, missing: paths.filter((p) => !found.includes(p)) });
+      return;
+    }
+    setFindPathsBusy(true);
+    try {
+      setFindPathsResult(await client.findFiles(botId, paths));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to find paths.');
+    } finally {
+      setFindPathsBusy(false);
+    }
   };
 
   const handleNavigate = (nextPath: string) => {
@@ -477,6 +542,23 @@ export function FilesView({ client, bots, demoMode }: FilesViewProps) {
           <button
             type="button"
             className="btn btn-sm"
+            disabled={downloadingZip}
+            onClick={() => void handleDownloadZip()}
+          >
+            <Download size={14} /> {downloadingZip ? 'Zipping…' : 'Download Folder ZIP'}
+          </button>
+          {root.startsWith('bot:') ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${showFindPaths ? 'btn-primary' : ''}`}
+              onClick={() => setShowFindPaths((v) => !v)}
+            >
+              <Search size={14} /> Find Paths
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm"
             onClick={() => setShowNewFolder((v) => !v)}
           >
             <FolderPlus size={14} /> New Folder
@@ -627,6 +709,68 @@ export function FilesView({ client, bots, demoMode }: FilesViewProps) {
           ) : null}
         </form>
       </div>
+
+      {showFindPaths && root.startsWith('bot:') ? (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            padding: '10px 20px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--bg-subtle)',
+          }}
+        >
+          <form
+            style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleFindPaths();
+            }}
+          >
+            <textarea
+              className="text-input"
+              rows={2}
+              style={{ flex: 1, minWidth: 260, fontFamily: 'var(--font-mono)', fontSize: 12, padding: '6px 10px' }}
+              placeholder="Enter paths separated by commas or new lines (e.g. /README.md, /drafts/notes.md)"
+              value={findPathsInput}
+              onChange={(e) => setFindPathsInput(e.target.value)}
+            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={findPathsBusy || !findPathsInput.trim()}>
+                <Search size={13} /> {findPathsBusy ? 'Finding…' : 'Find'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setShowFindPaths(false);
+                  setFindPathsResult(null);
+                }}
+              >
+                Close
+              </button>
+            </div>
+          </form>
+          {findPathsResult ? (
+            <pre
+              style={{
+                margin: 0,
+                padding: 8,
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11.5,
+                maxHeight: 180,
+                overflow: 'auto',
+              }}
+            >
+              {JSON.stringify(findPathsResult, null, 2)}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
 
       {showNewFolder ? (
         <form

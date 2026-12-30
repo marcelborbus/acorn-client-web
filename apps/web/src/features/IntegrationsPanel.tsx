@@ -4,14 +4,18 @@ import {
   Copy,
   ExternalLink,
   KeyRound,
+  Link2,
+  LogIn,
   Mail,
   MessageSquare,
   Plug,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { AcornClient } from '../api/client.ts';
 import type {
@@ -67,11 +71,37 @@ function statusBadgeClass(status: string): string {
   return 'risk-high';
 }
 
+function parseOAuthCallbackInput(raw: string, fallbackState?: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  const payload: Record<string, unknown> = {};
+  if (fallbackState) payload.state = fallbackState;
+  if (!trimmed) return payload;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.includes('?')) {
+    payload.url = trimmed;
+    payload.callback = trimmed;
+    try {
+      const parsed = new URL(trimmed.startsWith('http') ? trimmed : `http://localhost/${trimmed.replace(/^\//, '')}`);
+      const code = parsed.searchParams.get('code');
+      const state = parsed.searchParams.get('state');
+      if (code) payload.code = code;
+      if (state) payload.state = state;
+    } catch {
+      // Keep raw callback/url
+    }
+  } else {
+    payload.code = trimmed;
+  }
+  return payload;
+}
+
 export function ConnectionsPanel({ client, bots, demoMode }: IntegrationsPanelProps) {
   const [catalog, setCatalog] = useState<ConnectionTemplate[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [oauthInfo, setOauthInfo] = useState<{ connId: string; url: string; callback: string } | null>(null);
+  const [oauthInfo, setOauthInfo] = useState<{ connId: string; url: string; state: string; callback: string } | null>(null);
+  const [oauthCallbackInput, setOauthCallbackInput] = useState('');
+  const [oauthStateInput, setOauthStateInput] = useState('');
+  const [showManualOAuth, setShowManualOAuth] = useState(false);
 
   const [transport, setTransport] = useState<'http' | 'stdio'>('http');
   const [name, setName] = useState('');
@@ -211,14 +241,55 @@ export function ConnectionsPanel({ client, bots, demoMode }: IntegrationsPanelPr
         setOauthInfo({
           connId: id,
           url: 'https://example.com/oauth/authorize',
+          state: 'demo-state-token',
           callback: 'http://localhost/callback',
         });
+        setOauthStateInput('demo-state-token');
       } else {
         const res = await client.startConnectionOAuth(id);
-        setOauthInfo({ connId: id, url: res.url, callback: res.callback });
+        setOauthInfo({ connId: id, url: res.url, state: res.state, callback: res.callback });
+        setOauthStateInput(res.state || '');
       }
+      setOauthCallbackInput('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start OAuth flow.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleFinishOAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oauthCallbackInput.trim()) {
+      setError('Paste the callback URL or authorization code to finish OAuth.');
+      return;
+    }
+    setBusyKey('oauth-finish');
+    setError(null);
+    try {
+      const payload = parseOAuthCallbackInput(
+        oauthCallbackInput,
+        oauthStateInput.trim() || oauthInfo?.state || undefined,
+      );
+      if (demoMode) {
+        if (oauthInfo?.connId) {
+          setConnections((prev) =>
+            prev.map((c) => (c.id === oauthInfo.connId ? { ...c, status: 'ok' } : c)),
+          );
+        }
+        setNotice('OAuth flow finished (demo).');
+      } else {
+        await client.finishConnectionOAuth(payload);
+        const list = await client.getConnections();
+        setConnections(list);
+        setNotice('OAuth authorization finished.');
+      }
+      setOauthInfo(null);
+      setOauthCallbackInput('');
+      setOauthStateInput('');
+      setShowManualOAuth(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to finish OAuth flow.');
     } finally {
       setBusyKey(null);
     }
@@ -251,9 +322,18 @@ export function ConnectionsPanel({ client, bots, demoMode }: IntegrationsPanelPr
         <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
           Install HTTP or stdio MCP tool servers, run OAuth flows, and test discovered tools.
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => void loadAll()} disabled={loading}>
-          <RefreshCw size={13} /> Refresh
-        </button>
+        <div className="badge-row">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowManualOAuth((v) => !v)}
+          >
+            <KeyRound size={13} /> Finish OAuth
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void loadAll()} disabled={loading}>
+            <RefreshCw size={13} /> Refresh
+          </button>
+        </div>
       </div>
 
       {error ? <div className="error-banner">{error}</div> : null}
@@ -266,30 +346,84 @@ export function ConnectionsPanel({ client, bots, demoMode }: IntegrationsPanelPr
         </div>
       ) : null}
 
-      {oauthInfo ? (
-        <div className="panel-card" style={{ borderColor: 'var(--accent)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+      {oauthInfo || showManualOAuth ? (
+        <div className="panel-card" style={{ borderColor: 'var(--accent)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <div>
-              <strong>OAuth Authorization Ready</strong>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                Callback: <code>{oauthInfo.callback}</code>
-              </div>
+              <strong>{oauthInfo ? 'OAuth Authorization Ready' : 'Finish Connection OAuth Manually'}</strong>
+              {oauthInfo ? (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                  Callback: <code>{oauthInfo.callback}</code>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                  Paste a callback URL or authorization code returned by your provider.
+                </div>
+              )}
             </div>
             <div className="badge-row">
-              <a
-                className="btn btn-primary btn-sm"
-                href={oauthInfo.url}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none' }}
+              {oauthInfo ? (
+                <a
+                  className="btn btn-primary btn-sm"
+                  href={oauthInfo.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <ExternalLink size={13} /> Open Authorization
+                </a>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setOauthInfo(null);
+                  setShowManualOAuth(false);
+                }}
               >
-                <ExternalLink size={13} /> Open Authorization
-              </a>
-              <button type="button" className="btn btn-sm" onClick={() => setOauthInfo(null)}>
                 Close
               </button>
             </div>
           </div>
+
+          <form
+            onSubmit={handleFinishOAuth}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'minmax(220px, 2fr) minmax(140px, 1fr) auto',
+              gap: 8,
+              alignItems: 'end',
+            }}
+          >
+            <div className="form-field" style={{ marginBottom: 0 }}>
+              <label htmlFor="conn-oauth-callback">Callback URL or Authorization Code</label>
+              <input
+                id="conn-oauth-callback"
+                className="text-input"
+                placeholder="http://localhost/callback?code=...&state=..."
+                value={oauthCallbackInput}
+                onChange={(e) => setOauthCallbackInput(e.target.value)}
+              />
+            </div>
+            <div className="form-field" style={{ marginBottom: 0 }}>
+              <label htmlFor="conn-oauth-state">State (optional)</label>
+              <input
+                id="conn-oauth-state"
+                className="text-input"
+                placeholder="OAuth state token"
+                value={oauthStateInput}
+                onChange={(e) => setOauthStateInput(e.target.value)}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              style={{ height: 38 }}
+              disabled={busyKey === 'oauth-finish'}
+            >
+              Finish OAuth
+            </button>
+          </form>
         </div>
       ) : null}
 
@@ -604,6 +738,13 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
   const [chAppToken, setChAppToken] = useState('');
   const [chEmailFrom, setChEmailFrom] = useState('');
   const [slackManifest, setSlackManifest] = useState<{ manifest: string; createUrl: string } | null>(null);
+  const [channelActionResult, setChannelActionResult] = useState<{
+    channelId: string;
+    label: string;
+    url?: string;
+    code?: string;
+    raw?: Record<string, unknown>;
+  } | null>(null);
 
   // Mail form
   const [mailAddr, setMailAddr] = useState('');
@@ -613,6 +754,17 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
   const [mailImapHost, setMailImapHost] = useState('');
   const [mailSmtpHost, setMailSmtpHost] = useState('');
   const [mailLookupResult, setMailLookupResult] = useState<Record<string, unknown> | null>(null);
+  const [mailKeepDaysDraft, setMailKeepDaysDraft] = useState<number>(30);
+  const [msOAuthInfo, setMsOAuthInfo] = useState<{
+    url?: string;
+    code?: string;
+    state?: string;
+    callback?: string;
+    raw?: Record<string, unknown>;
+  } | null>(null);
+  const [msOAuthInput, setMsOAuthInput] = useState('');
+  const [msOAuthState, setMsOAuthState] = useState('');
+  const [showMsFinish, setShowMsFinish] = useState(false);
 
   // Calendar form
   const [calProvider, setCalProvider] = useState('');
@@ -632,8 +784,23 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
     setLoading(true);
     setError(null);
     if (demoMode) {
-      setChannels([]);
+      setChannels([
+        {
+          id: 'ch-demo-tg',
+          kind: 'telegram',
+          name: 'Demo Telegram',
+          botId: bots[0]?.id ?? '',
+          enabled: true,
+          status: { state: 'ok', message: 'Connected (demo)' },
+          telegram: {
+            botUsername: 'acorn_demo_bot',
+            linkCode: 'DEMO-42',
+            chats: [{ id: 'tg-chat-1', name: 'Personal DM' }],
+          },
+        },
+      ]);
       setMail({ accounts: [], keepDays: 30, keepChoices: [7, 30, 90] });
+      setMailKeepDaysDraft(30);
       setCalendars({
         accounts: [],
         providers: [
@@ -652,6 +819,7 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
       ]);
       setChannels(ch);
       setMail(m);
+      setMailKeepDaysDraft(m.keepDays);
       setCalendars(c);
       if (!calProvider && c.providers.length > 0) {
         setCalProvider(c.providers[0].id);
@@ -761,6 +929,97 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
     }
   };
 
+  const handleDeleteChannelChat = async (channelId: string, chatId: string, chatName: string) => {
+    if (!window.confirm(`Remove linked chat "${chatName}"?`)) return;
+    setBusyKey(`del-ch-chat-${channelId}-${chatId}`);
+    setError(null);
+    try {
+      if (!demoMode) await client.deleteChannelChat(channelId, chatId);
+      setChannels((prev) =>
+        prev.map((c) =>
+          c.id === channelId && c.telegram?.chats
+            ? {
+                ...c,
+                telegram: {
+                  ...c.telegram,
+                  chats: c.telegram.chats.filter((chat) => chat.id !== chatId),
+                },
+              }
+            : c,
+        ),
+      );
+      setNotice(`Removed chat "${chatName}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove linked chat.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleLinkChannel = async (ch: Channel) => {
+    setBusyKey(`link-ch-${ch.id}`);
+    setError(null);
+    try {
+      if (demoMode) {
+        setChannelActionResult({
+          channelId: ch.id,
+          label: `Link ${ch.name}`,
+          code: 'DEMO-LINK-99',
+          url: 'https://t.me/acorn_demo_bot?start=DEMO-LINK-99',
+        });
+        setNotice(`Generated link code for "${ch.name}" (demo).`);
+      } else {
+        const res = await client.linkChannel(ch.id, {});
+        setChannelActionResult({
+          channelId: ch.id,
+          label: `Link ${ch.name}`,
+          url: typeof res.url === 'string' ? res.url : undefined,
+          code: typeof res.code === 'string' ? res.code : typeof res.linkCode === 'string' ? res.linkCode : undefined,
+          raw: res,
+        });
+        const list = await client.getChannels();
+        setChannels(list);
+        setNotice(`Link initiated for "${ch.name}".`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to link channel.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSigninChannel = async (ch: Channel) => {
+    setBusyKey(`signin-ch-${ch.id}`);
+    setError(null);
+    try {
+      if (demoMode) {
+        setChannelActionResult({
+          channelId: ch.id,
+          label: `Sign In ${ch.name}`,
+          url: 'https://example.com/channel/signin',
+          code: 'SIGNIN-DEMO',
+        });
+        setNotice(`Sign-in flow started for "${ch.name}" (demo).`);
+      } else {
+        const res = await client.signinChannel(ch.id, {});
+        setChannelActionResult({
+          channelId: ch.id,
+          label: `Sign In ${ch.name}`,
+          url: typeof res.url === 'string' ? res.url : undefined,
+          code: typeof res.code === 'string' ? res.code : typeof res.userCode === 'string' ? res.userCode : undefined,
+          raw: res,
+        });
+        const list = await client.getChannels();
+        setChannels(list);
+        setNotice(`Sign-in started for "${ch.name}".`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start channel sign-in.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleDeleteChannel = async (ch: Channel) => {
     if (!window.confirm(`Delete channel "${ch.name}"?`)) return;
     setBusyKey(`del-ch-${ch.id}`);
@@ -853,6 +1112,98 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
     }
   };
 
+  const handleSaveMailSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyKey('mail-settings');
+    setError(null);
+    try {
+      const keepDays = Math.max(1, Math.round(mailKeepDaysDraft));
+      if (demoMode) {
+        setMail((prev) => (prev ? { ...prev, keepDays } : prev));
+      } else {
+        const res = await client.patchMailSettings({ keepDays });
+        const nextKeep = typeof res.keepDays === 'number' ? res.keepDays : keepDays;
+        setMail((prev) => (prev ? { ...prev, keepDays: nextKeep } : prev));
+        setMailKeepDaysDraft(nextKeep);
+      }
+      setNotice(`Mail retention updated to ${keepDays} days.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update mail settings.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleStartMicrosoftMail = async () => {
+    setBusyKey('ms-mail-start');
+    setError(null);
+    try {
+      if (demoMode) {
+        setMsOAuthInfo({
+          url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+          state: 'demo-ms-state',
+          callback: 'http://localhost/api/mail/microsoft/callback',
+        });
+        setMsOAuthState('demo-ms-state');
+        setShowMsFinish(true);
+        setNotice('Microsoft 365 OAuth started (demo).');
+      } else {
+        const body: Record<string, unknown> = {};
+        if (mailAddr.trim()) body.address = mailAddr.trim();
+        if (mailName.trim()) body.name = mailName.trim();
+        const res = await client.startMicrosoftMail(body);
+        const stateStr = typeof res.state === 'string' ? res.state : undefined;
+        setMsOAuthInfo({
+          url: typeof res.url === 'string' ? res.url : undefined,
+          code: typeof res.userCode === 'string' ? res.userCode : typeof res.code === 'string' ? res.code : undefined,
+          state: stateStr,
+          callback: typeof res.callback === 'string' ? res.callback : undefined,
+          raw: res,
+        });
+        setMsOAuthState(stateStr ?? '');
+        setShowMsFinish(true);
+        setNotice('Microsoft 365 OAuth flow started.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start Microsoft 365 OAuth.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleFinishMicrosoftMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!msOAuthInput.trim()) {
+      setError('Paste the Microsoft 365 callback URL or authorization code first.');
+      return;
+    }
+    setBusyKey('ms-mail-finish');
+    setError(null);
+    try {
+      const payload = parseOAuthCallbackInput(
+        msOAuthInput,
+        msOAuthState.trim() || msOAuthInfo?.state || undefined,
+      );
+      if (demoMode) {
+        setNotice('Microsoft 365 OAuth finished (demo).');
+      } else {
+        await client.finishMicrosoftMail(payload);
+        const m = await client.getMailOverview();
+        setMail(m);
+        setMailKeepDaysDraft(m.keepDays);
+        setNotice('Microsoft 365 mailbox connected.');
+      }
+      setMsOAuthInfo(null);
+      setMsOAuthInput('');
+      setMsOAuthState('');
+      setShowMsFinish(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to finish Microsoft 365 OAuth.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleCheckMail = async (id: string) => {
     setBusyKey(`check-mail-${id}`);
     setError(null);
@@ -940,6 +1291,35 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
       setNotice('Calendar account added.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add calendar account.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCheckCalendar = async (id: string) => {
+    setBusyKey(`check-cal-${id}`);
+    setError(null);
+    try {
+      if (demoMode) {
+        setCalendars((prev) =>
+          prev
+            ? {
+                ...prev,
+                accounts: prev.accounts.map((a) =>
+                  a.id === id ? { ...a, status: { state: 'ok', message: 'Checked (demo)' } } : a,
+                ),
+              }
+            : prev,
+        );
+        setNotice('Calendar account checked (demo).');
+      } else {
+        await client.checkCalendarAccount(id);
+        const refreshed = await client.getCalendarsOverview();
+        setCalendars(refreshed);
+        setNotice('Calendar account checked.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Calendar check failed.');
     } finally {
       setBusyKey(null);
     }
@@ -1145,6 +1525,54 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
           </div>
         ) : null}
 
+        {channelActionResult ? (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: 12,
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--accent)',
+              background: 'var(--bg-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <strong style={{ fontSize: 13 }}>{channelActionResult.label}</strong>
+                {channelActionResult.code ? (
+                  <div style={{ fontSize: 12, marginTop: 3 }}>
+                    Code: <code>{channelActionResult.code}</code>
+                  </div>
+                ) : null}
+              </div>
+              <div className="badge-row">
+                {channelActionResult.url ? (
+                  <a
+                    className="btn btn-primary btn-sm"
+                    href={channelActionResult.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={12} /> Open
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setChannelActionResult(null)}
+                >
+                  <X size={12} /> Close
+                </button>
+              </div>
+            </div>
+            {channelActionResult.raw && !channelActionResult.url && !channelActionResult.code ? (
+              <pre style={{ margin: '8px 0 0', fontSize: 11.5, fontFamily: 'var(--font-mono)', overflowX: 'auto' }}>
+                {JSON.stringify(channelActionResult.raw, null, 2)}
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
+
         {channels.length === 0 ? (
           <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No messaging channels configured.</div>
         ) : (
@@ -1169,10 +1597,38 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
                         {ch.telegram.linkCode ? ` · code: ${ch.telegram.linkCode}` : ''}
                       </div>
                     ) : null}
+                    {ch.telegram?.chats && ch.telegram.chats.length > 0 ? (
+                      <div className="badge-row" style={{ marginTop: 6 }}>
+                        {ch.telegram.chats.map((chat) => (
+                          <span
+                            key={chat.id}
+                            className="approval-status-pill"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                          >
+                            {chat.name || chat.id}
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              style={{ padding: '1px 5px', fontSize: 10.5 }}
+                              disabled={busyKey === `del-ch-chat-${ch.id}-${chat.id}`}
+                              onClick={() => void handleDeleteChannelChat(ch.id, chat.id, chat.name || chat.id)}
+                              title={`Remove chat ${chat.name || chat.id}`}
+                            >
+                              <X size={10} /> Remove Chat
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {ch.slack?.team ? (
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                         {ch.slack.team}
                         {ch.slack.linkCode ? ` · code: ${ch.slack.linkCode}` : ''}
+                      </div>
+                    ) : null}
+                    {ch.slack?.user ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        Linked user: {ch.slack.user.name || ch.slack.user.id}
                       </div>
                     ) : null}
                     {ch.email?.fromAddress ? (
@@ -1195,6 +1651,22 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
                   </td>
                   <td>
                     <div className="badge-row">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyKey === `link-ch-${ch.id}`}
+                        onClick={() => void handleLinkChannel(ch)}
+                      >
+                        <Link2 size={12} /> Link
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyKey === `signin-ch-${ch.id}`}
+                        onClick={() => void handleSigninChannel(ch)}
+                      >
+                        <LogIn size={12} /> Sign In
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -1222,13 +1694,48 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
 
       {/* IMAP/SMTP Mail */}
       <div className="panel-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, margin: 0 }}>
             <Mail size={16} color="var(--accent)" /> IMAP / SMTP Mail Accounts
           </h3>
-          {mail ? (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Retention: {mail.keepDays} days</span>
-          ) : null}
+          <form onSubmit={handleSaveMailSettings} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label htmlFor="mail-keep-days" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Retention (days):
+            </label>
+            {mail?.keepChoices && mail.keepChoices.length > 0 ? (
+              <select
+                id="mail-keep-days"
+                className="text-input"
+                style={{ width: 92, padding: '4px 8px', fontSize: 12 }}
+                value={mailKeepDaysDraft}
+                onChange={(e) => setMailKeepDaysDraft(Number(e.target.value))}
+              >
+                {mail.keepChoices.includes(mailKeepDaysDraft) ? null : (
+                  <option value={mailKeepDaysDraft}>{mailKeepDaysDraft}d</option>
+                )}
+                {mail.keepChoices.map((d) => (
+                  <option key={d} value={d}>{d} days</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="mail-keep-days"
+                type="number"
+                min={1}
+                className="text-input"
+                style={{ width: 82, padding: '4px 8px', fontSize: 12 }}
+                value={mailKeepDaysDraft}
+                onChange={(e) => setMailKeepDaysDraft(Number(e.target.value))}
+              />
+            )}
+            <button
+              type="submit"
+              className="btn btn-sm"
+              disabled={busyKey === 'mail-settings'}
+            >
+              <Save size={12} /> Save Settings
+            </button>
+          </form>
         </div>
         <form onSubmit={handleCreateMail} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
           <div
@@ -1320,7 +1827,112 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
             >
               <Plus size={13} /> Add Mail Account
             </button>
+            <button
+              type="button"
+              className="btn btn-caramel btn-sm"
+              disabled={busyKey === 'ms-mail-start'}
+              onClick={() => void handleStartMicrosoftMail()}
+            >
+              <KeyRound size={12} /> Microsoft 365 OAuth
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowMsFinish((v) => !v)}
+            >
+              Finish Microsoft OAuth
+            </button>
           </div>
+          {msOAuthInfo || showMsFinish ? (
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--accent)',
+                background: 'var(--bg-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div>
+                  <strong style={{ fontSize: 13 }}>Microsoft 365 OAuth</strong>
+                  {msOAuthInfo?.code ? (
+                    <div style={{ fontSize: 12, marginTop: 2 }}>
+                      Code: <code>{msOAuthInfo.code}</code>
+                    </div>
+                  ) : null}
+                  {msOAuthInfo?.callback ? (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                      Callback: <code>{msOAuthInfo.callback}</code>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="badge-row">
+                  {msOAuthInfo?.url ? (
+                    <a
+                      className="btn btn-primary btn-sm"
+                      href={msOAuthInfo.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <ExternalLink size={12} /> Open Microsoft Sign-In
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setMsOAuthInfo(null);
+                      setShowMsFinish(false);
+                    }}
+                  >
+                    <X size={12} /> Close
+                  </button>
+                </div>
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(200px, 2fr) minmax(130px, 1fr) auto',
+                  gap: 8,
+                  alignItems: 'end',
+                }}
+              >
+                <div className="form-field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="ms-oauth-input">Callback URL or Authorization Code</label>
+                  <input
+                    id="ms-oauth-input"
+                    className="text-input"
+                    placeholder="http://localhost/...?code=...&state=..."
+                    value={msOAuthInput}
+                    onChange={(e) => setMsOAuthInput(e.target.value)}
+                  />
+                </div>
+                <div className="form-field" style={{ marginBottom: 0 }}>
+                  <label htmlFor="ms-oauth-state">State (optional)</label>
+                  <input
+                    id="ms-oauth-state"
+                    className="text-input"
+                    placeholder="OAuth state"
+                    value={msOAuthState}
+                    onChange={(e) => setMsOAuthState(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 38 }}
+                  disabled={busyKey === 'ms-mail-finish'}
+                  onClick={(e) => void handleFinishMicrosoftMail(e)}
+                >
+                  Finish OAuth
+                </button>
+              </div>
+            </div>
+          ) : null}
           {mailLookupResult ? (
             <pre
               style={{
@@ -1527,14 +2139,24 @@ export function ChannelsMailPanel({ client, bots, demoMode }: IntegrationsPanelP
                     </span>
                   </td>
                   <td>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      disabled={busyKey === `del-cal-${acct.id}`}
-                      onClick={() => void handleDeleteCalendar(acct.id)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <div className="badge-row">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyKey === `check-cal-${acct.id}`}
+                        onClick={() => void handleCheckCalendar(acct.id)}
+                      >
+                        Check Account
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={busyKey === `del-cal-${acct.id}`}
+                        onClick={() => void handleDeleteCalendar(acct.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

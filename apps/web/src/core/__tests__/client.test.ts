@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AcornClient } from '../../api/client.ts';
+import { AcornClient, reconcileThreadItem } from '../../api/client.ts';
+import type { Item } from '../../api/types.ts';
 
 function mockJsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -134,5 +135,63 @@ describe('AcornClient PROTOCOL.md alignment', () => {
       method: 'PATCH',
       body: JSON.stringify({ enabled: false }),
     });
+  });
+
+  it('reconciles optimistic, HTTP, and WS user messages without duplicating', () => {
+    const optimistic: Item = {
+      id: 'optimistic-cid-1',
+      clientId: 'cid-1',
+      threadId: 't1',
+      role: 'user',
+      text: 'Hello agent',
+      createdAt: '2026-12-30T10:00:00Z',
+      status: 'completed',
+    };
+    const wsMessage: Item = {
+      id: 'srv-msg-1',
+      clientId: 'cid-1',
+      threadId: 't1',
+      seq: 7,
+      role: 'user',
+      text: 'Hello agent',
+      createdAt: '2026-12-30T10:00:00Z',
+      status: 'completed',
+    };
+    const wsWithoutClientId: Item = {
+      id: 'srv-msg-2',
+      threadId: 't1',
+      seq: 8,
+      role: 'user',
+      text: 'Hello agent',
+      createdAt: '2026-12-30T10:00:00Z',
+      status: 'completed',
+    };
+
+    // WS arrives with clientId before HTTP response
+    let list = reconcileThreadItem([optimistic], wsMessage);
+    expect(list).toHaveLength(1);
+    expect(list[0].id).toBe('srv-msg-1');
+    expect(list[0].seq).toBe(7);
+
+    // HTTP response arrives afterwards with same server id
+    list = reconcileThreadItem(list, wsMessage);
+    expect(list).toHaveLength(1);
+
+    // Fallback text match when server omits clientId on optimistic item
+    const fallback = reconcileThreadItem([{ ...optimistic, clientId: undefined }], wsWithoutClientId);
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].id).toBe('srv-msg-2');
+
+    // Distinct message appends normally
+    const reply: Item = {
+      id: 'srv-asst-1',
+      threadId: 't1',
+      seq: 9,
+      role: 'assistant',
+      text: 'Hi!',
+      createdAt: '2026-12-30T10:00:01Z',
+      status: 'completed',
+    };
+    expect(reconcileThreadItem(list, reply)).toHaveLength(2);
   });
 });

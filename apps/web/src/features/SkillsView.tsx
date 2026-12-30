@@ -63,6 +63,14 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
   const [updatePreview, setUpdatePreview] = useState<SkillImport | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  // Skill file preview
+  const [previewedFile, setPreviewedFile] = useState<{ path: string; content: string } | null>(null);
+  const [loadingFilePreview, setLoadingFilePreview] = useState(false);
+
+  // Import file preview
+  const [importFilePreview, setImportFilePreview] = useState<{ path: string; content: string } | null>(null);
+  const [loadingImportFile, setLoadingImportFile] = useState(false);
+
   const loadDetail = useCallback(
     async (name: string) => {
       if (!name) {
@@ -72,6 +80,7 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
       }
       setError(null);
       setUpdatePreview(null);
+      setPreviewedFile(null);
       if (demoMode) {
         const s = skills.find((x) => x.name === name);
         if (!s) return;
@@ -224,12 +233,55 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
     }
   };
 
+  const handlePreviewSkillFile = async (filePath: string) => {
+    if (!detail) return;
+    setError(null);
+    if (demoMode) {
+      setPreviewedFile({
+        path: filePath,
+        content: filePath === 'SKILL.md' ? detail.content : `Demo preview for ${filePath}`,
+      });
+      return;
+    }
+    setLoadingFilePreview(true);
+    try {
+      const content = await client.getSkillFile(detail.name, filePath);
+      setPreviewedFile({ path: filePath, content });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to load file "${filePath}".`);
+    } finally {
+      setLoadingFilePreview(false);
+    }
+  };
+
+  const handlePreviewImportFile = async (filePath: string) => {
+    if (!importPreview) return;
+    setError(null);
+    if (demoMode) {
+      setImportFilePreview({
+        path: filePath,
+        content: `Demo preview for imported file ${filePath}`,
+      });
+      return;
+    }
+    setLoadingImportFile(true);
+    try {
+      const content = await client.getSkillImportFile(importPreview.id, filePath);
+      setImportFilePreview({ path: filePath, content });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to preview import file "${filePath}".`);
+    } finally {
+      setLoadingImportFile(false);
+    }
+  };
+
   const handlePreviewImport = async () => {
     if (!importUrl.trim()) {
       setError('Enter a repository or folder URL.');
       return;
     }
     setError(null);
+    setImportFilePreview(null);
     if (demoMode) {
       const mock: SkillImport = {
         id: 'demo-import',
@@ -266,6 +318,7 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
   const handleInstallImport = async () => {
     if (!importPreview || selectedImports.size === 0) return;
     setError(null);
+    setImportFilePreview(null);
     if (demoMode) {
       setStatusMsg(`Demo mode: would install ${Array.from(selectedImports).join(', ')}.`);
       setImportOpen(false);
@@ -320,6 +373,7 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
             onClick={() => {
               setError(null);
               setImportPreview(null);
+              setImportFilePreview(null);
               setImportOpen(true);
             }}
           >
@@ -447,25 +501,79 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
                       </tr>
                     </thead>
                     <tbody>
-                      {detail.files.map((f) => (
-                        <tr key={f.path}>
-                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>
-                            <FileCode2 size={13} style={{ marginRight: 6, verticalAlign: 'middle' }} />
-                            {f.path}
-                          </td>
-                          <td style={{ color: 'var(--text-muted)' }}>{formatSize(f.size)}</td>
-                          <td>
-                            <div className="badge-row">
-                              {f.program ? <span className="chip">program</span> : null}
-                              {f.text ? <span className="chip">text</span> : null}
-                              {f.change ? <span className="chip active">{f.change}</span> : null}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                      {detail.files.map((f) => {
+                        const isActive = previewedFile?.path === f.path;
+                        return (
+                          <tr key={f.path} style={{ background: isActive ? 'var(--accent-soft)' : undefined }}>
+                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>
+                              <button
+                                type="button"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  border: 'none',
+                                  background: 'transparent',
+                                  padding: 0,
+                                  cursor: 'pointer',
+                                  color: 'var(--accent)',
+                                  fontFamily: 'var(--font-mono)',
+                                  fontSize: 12.5,
+                                  textDecoration: 'underline',
+                                }}
+                                onClick={() => void handlePreviewSkillFile(f.path)}
+                              >
+                                <FileCode2 size={13} />
+                                {f.path}
+                              </button>
+                            </td>
+                            <td style={{ color: 'var(--text-muted)' }}>{formatSize(f.size)}</td>
+                            <td>
+                              <div className="badge-row">
+                                {f.program ? <span className="chip">program</span> : null}
+                                {f.text ? <span className="chip">text</span> : null}
+                                {f.change ? <span className="chip active">{f.change}</span> : null}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
+                {loadingFilePreview ? (
+                  <div className="stage-subtitle" style={{ marginTop: 10 }}>Loading file preview…</div>
+                ) : previewedFile ? (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      padding: 10,
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-subtle)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{previewedFile.path}</strong>
+                      <button type="button" className="btn btn-sm" onClick={() => setPreviewedFile(null)}>
+                        <X size={12} /> Close
+                      </button>
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        maxHeight: 280,
+                        overflow: 'auto',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 12,
+                        lineHeight: 1.45,
+                        whiteSpace: 'pre-wrap',
+                      }}
+                    >
+                      {previewedFile.content}
+                    </pre>
+                  </div>
+                ) : null}
               </div>
 
               <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -609,10 +717,60 @@ export function SkillsView({ client, skills, demoMode, onSkillsChanged }: Skills
                         <div className="stage-subtitle" style={{ fontSize: 11.5 }}>
                           {item.folder} • {item.files.length} file(s)
                         </div>
+                        {item.files.length > 0 ? (
+                          <div className="badge-row" style={{ marginTop: 6 }}>
+                            {item.files.map((f) => (
+                              <button
+                                key={f.path}
+                                type="button"
+                                className={`chip ${importFilePreview?.path === f.path ? 'active' : ''}`}
+                                style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void handlePreviewImportFile(f.path);
+                                }}
+                              >
+                                {f.path}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     </label>
                   ))
                 )}
+                {loadingImportFile ? (
+                  <div className="stage-subtitle">Loading file preview…</div>
+                ) : importFilePreview ? (
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-subtle)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{importFilePreview.path}</strong>
+                      <button type="button" className="btn btn-sm" onClick={() => setImportFilePreview(null)}>
+                        <X size={12} /> Close
+                      </button>
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        maxHeight: 240,
+                        overflow: 'auto',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 12,
+                        whiteSpace: 'pre-wrap',
+                      }}
+                    >
+                      {importFilePreview.content}
+                    </pre>
+                  </div>
+                ) : null}
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="btn" onClick={() => setImportOpen(false)}>Cancel</button>
                   <button

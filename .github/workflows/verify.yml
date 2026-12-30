@@ -25,19 +25,19 @@ jobs:
   kani:
     name: kani (${{ matrix.harness }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Open proofs may fail; see the README.
-    continue-on-error: ${{ matrix.open }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { harness: verify_safety_kill_switch_never_bypassed, open: false }
-          - { harness: verify_safety_cooldown_blocks_until_expiry, open: false }
-          - { harness: verify_safety_self_pid_always_refused, open: false }
-          - { harness: verify_command_limits_enforced, open: false }
-          - { harness: verify_safety_log_bounded_300, open: true }
-          - { harness: verify_screen_geometry_clamped_in_bounds, open: true }
+        harness:
+          - verify_safety_kill_switch_never_bypassed
+          - verify_safety_cooldown_blocks_until_expiry
+          - verify_safety_self_pid_always_refused
+          - verify_safety_log_bounded_300
+          - verify_rounded_screen_dimensions_bounded
+          - verify_screen_axis_clamp_bounded
+          - verify_screen_point_map_axis_bounded
+          - verify_command_limits_enforced
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1.0

@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   AudioLines,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
   Copy,
   Download,
+  ExternalLink,
+  FileText,
   Hand,
   KeyRound,
   MessageSquare,
@@ -21,14 +26,19 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import type { AcornClient } from '../api/client.ts';
 import type {
   ApprovalDecision,
   ApprovalRequest,
+  Attachment,
   Bot,
   ChatSummary,
   Item,
+  LinkPreview,
   QueuedMessage,
   Skill,
   ToolCallItem,
@@ -71,6 +81,8 @@ export interface ThreadViewProps {
   isStreaming: boolean;
   inspectorOpen: boolean;
   skills?: Skill[];
+  client?: AcornClient;
+  demoMode?: boolean;
   onToggleInspector: () => void;
   onSendMessage: (
     text: string,
@@ -88,6 +100,10 @@ export interface ThreadViewProps {
   onStopItem?: (itemId: string) => void;
   onRetryItem?: (itemId: string) => void;
   onExportThread?: () => void;
+  onSuggestNext?: () => Promise<string | null>;
+  onReorderQueue?: (itemIds: string[]) => void;
+  onActRoutineSuggestion?: (itemId: string, action: 'add' | 'dismiss') => void;
+  onDismissSignIn?: (itemId: string) => void;
 }
 
 function formatTime(iso: string): string {
@@ -101,6 +117,564 @@ function buildExcerpt(item: Item): string {
   const raw = item.text || item.approval?.title || item.toolCalls?.[0]?.name || '';
   const clean = raw.replace(/\s+/g, ' ').trim();
   return clean.length > 90 ? `${clean.slice(0, 89)}…` : clean || 'Message';
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extractUrls(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>()]+/g);
+  if (!matches) return [];
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:"'>\]]+$/, '');
+    if (cleaned && !seen.has(cleaned)) {
+      try {
+        // Validate URL syntax
+        void new URL(cleaned);
+        seen.add(cleaned);
+        urls.push(cleaned);
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+    if (urls.length >= 3) break;
+  }
+  return urls;
+}
+
+function isImageAttachment(att: Attachment): boolean {
+  if (att.mimeType?.startsWith('image/')) return true;
+  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(att.name ?? '');
+}
+
+function AttachmentItem({
+  att,
+  client,
+  demoMode,
+}: {
+  att: Attachment;
+  client?: AcornClient;
+  demoMode?: boolean;
+}) {
+  const isImage = isImageAttachment(att);
+  const directUrl =
+    att.url && (att.url.startsWith('blob:') || att.url.startsWith('data:') || demoMode)
+      ? att.url
+      : null;
+  const [blobUrl, setBlobUrl] = useState<string | null>(directUrl);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!isImage) return;
+    if (directUrl) {
+      setBlobUrl(directUrl);
+      return;
+    }
+    if (!client || demoMode || !att.id) return;
+    let active = true;
+    let created: string | null = null;
+    client
+      .getUploadBlob(att.id)
+      .then((blob) => {
+        if (!active) return;
+        created = URL.createObjectURL(blob);
+        setBlobUrl(created);
+      })
+      .catch(() => {
+        // Fall back to file chip on error
+      });
+    return () => {
+      active = false;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [att.id, directUrl, client, demoMode, isImage]);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      let href = blobUrl ?? directUrl;
+      let revoke = false;
+      if (!href && client && !demoMode && att.id) {
+        const blob = await client.getUploadBlob(att.id);
+        href = URL.createObjectURL(blob);
+        revoke = true;
+      } else if (!href && att.url) {
+        href = att.url;
+      }
+      if (!href) return;
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = att.name || 'attachment';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (revoke) {
+        window.setTimeout(() => URL.revokeObjectURL(href!), 1000);
+      }
+    } catch {
+      // Ignore download errors silently
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  if (isImage && blobUrl) {
+    return (
+      <div
+        style={{
+          display: 'inline-flex',
+          flexDirection: 'column',
+          gap: 4,
+          padding: 4,
+          borderRadius: 10,
+          border: '1px solid var(--border)',
+          background: 'var(--bg-elevated)',
+          maxWidth: 260,
+        }}
+      >
+        <img
+          src={blobUrl}
+          alt={att.name}
+          style={{
+            maxWidth: '100%',
+            maxHeight: 200,
+            borderRadius: 7,
+            objectFit: 'cover',
+            display: 'block',
+          }}
+        />
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '0 4px',
+            fontSize: 11,
+            color: 'var(--text-muted)',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {att.name}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Download ${att.name}`}
+            title={`Download ${att.name}`}
+            onClick={() => void handleDownload()}
+            style={{ width: 20, height: 20, padding: 0, flexShrink: 0 }}
+          >
+            <Download size={11} />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 7,
+        padding: '5px 9px',
+        borderRadius: 9,
+        border: '1px solid var(--border)',
+        background: 'var(--bg-elevated)',
+        fontSize: 12,
+        maxWidth: 260,
+      }}
+    >
+      <FileText size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+      <span
+        style={{
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          color: 'var(--text)',
+        }}
+        title={att.name}
+      >
+        {att.name}
+      </span>
+      {att.size ? (
+        <span style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
+          {formatBytes(att.size)}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={`Download ${att.name}`}
+        title={`Download ${att.name}`}
+        disabled={downloading}
+        onClick={() => void handleDownload()}
+        style={{ width: 20, height: 20, padding: 0, flexShrink: 0 }}
+      >
+        <Download size={11} />
+      </button>
+    </div>
+  );
+}
+
+function AttachmentList({
+  attachments,
+  alignRight,
+  client,
+  demoMode,
+}: {
+  attachments?: Attachment[];
+  alignRight?: boolean;
+  client?: AcornClient;
+  demoMode?: boolean;
+}) {
+  if (!attachments || attachments.length === 0) return null;
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: 6,
+        marginTop: 6,
+        justifyContent: alignRight ? 'flex-end' : 'flex-start',
+      }}
+    >
+      {attachments.map((att) => (
+        <AttachmentItem key={att.id || att.name} att={att} client={client} demoMode={demoMode} />
+      ))}
+    </div>
+  );
+}
+
+const linkPreviewCache = new Map<string, LinkPreview | null>();
+
+function normalizeLinkPreview(url: string, raw: Record<string, unknown>): LinkPreview | null {
+  const title = typeof raw.title === 'string' ? raw.title : undefined;
+  const site = typeof raw.site === 'string' ? raw.site : typeof raw.siteName === 'string' ? raw.siteName : undefined;
+  const description = typeof raw.description === 'string' ? raw.description : undefined;
+  const key = typeof raw.key === 'string' ? raw.key : '';
+  if (!title && !site && !description) return null;
+  return {
+    key,
+    url: typeof raw.url === 'string' ? raw.url : url,
+    title,
+    description,
+    site,
+    hasIcon: Boolean(raw.hasIcon),
+  };
+}
+
+function LinkPreviewChips({
+  text,
+  client,
+  demoMode,
+}: {
+  text: string;
+  client?: AcornClient;
+  demoMode?: boolean;
+}) {
+  const urls = useMemo(() => extractUrls(text), [text]);
+  const [previews, setPreviews] = useState<LinkPreview[]>([]);
+
+  useEffect(() => {
+    if (!client || demoMode || urls.length === 0) {
+      setPreviews([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      urls.map(async (url) => {
+        if (linkPreviewCache.has(url)) {
+          return linkPreviewCache.get(url) ?? null;
+        }
+        try {
+          const raw = await client.getLinkPreview(url);
+          const parsed = normalizeLinkPreview(url, raw);
+          linkPreviewCache.set(url, parsed);
+          return parsed;
+        } catch {
+          linkPreviewCache.set(url, null);
+          return null;
+        }
+      }),
+    ).then((results) => {
+      if (!cancelled) {
+        setPreviews(results.filter((p): p is LinkPreview => p !== null));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [urls, client, demoMode]);
+
+  if (previews.length === 0) return null;
+
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+      {previews.map((p) => {
+        let hostname = '';
+        try {
+          hostname = new URL(p.url).hostname.replace(/^www\./, '');
+        } catch {
+          hostname = p.site ?? '';
+        }
+        return (
+          <a
+            key={p.url}
+            href={p.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={p.description ?? p.url}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 9px',
+              borderRadius: 99,
+              border: '1px solid var(--border)',
+              background: 'var(--bg-subtle)',
+              color: 'var(--text)',
+              textDecoration: 'none',
+              fontSize: 11.5,
+              maxWidth: 260,
+            }}
+          >
+            {p.hasIcon && p.key && client ? (
+              <img
+                src={client.linkPreviewIconUrl(p.key)}
+                alt=""
+                width={13}
+                height={13}
+                style={{ borderRadius: 3, flexShrink: 0 }}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+              />
+            ) : (
+              <ExternalLink size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+            )}
+            <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {p.title || p.site || hostname}
+            </span>
+            {p.title && hostname ? (
+              <span style={{ color: 'var(--text-muted)', fontSize: 10.5, flexShrink: 0 }}>
+                {hostname}
+              </span>
+            ) : null}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+function RoutineSuggestionCard({
+  itemId,
+  data,
+  client,
+  demoMode,
+  onAct,
+}: {
+  itemId: string;
+  data: Record<string, unknown>;
+  client?: AcornClient;
+  demoMode?: boolean;
+  onAct?: (itemId: string, action: 'add' | 'dismiss') => void;
+}) {
+  const initialState =
+    data.state === 'added' || data.status === 'added'
+      ? 'added'
+      : data.state === 'dismissed' || data.status === 'dismissed'
+        ? 'dismissed'
+        : null;
+  const [resolved, setResolved] = useState<'added' | 'dismissed' | null>(initialState);
+  const [busy, setBusy] = useState(false);
+
+  const name =
+    typeof data.name === 'string'
+      ? data.name
+      : typeof data.title === 'string'
+        ? data.title
+        : 'Suggested Routine';
+  const schedule =
+    typeof data.humanSchedule === 'string'
+      ? data.humanSchedule
+      : typeof data.schedule === 'string'
+        ? data.schedule
+        : undefined;
+  const description =
+    typeof data.description === 'string'
+      ? data.description
+      : typeof data.prompt === 'string'
+        ? data.prompt
+        : undefined;
+
+  const act = async (action: 'add' | 'dismiss') => {
+    if (busy || resolved) return;
+    setBusy(true);
+    try {
+      if (onAct) {
+        onAct(itemId, action);
+      } else if (client && !demoMode) {
+        await client.actRoutineSuggestion(itemId, action, data);
+      }
+      setResolved(action === 'add' ? 'added' : 'dismissed');
+    } catch {
+      // Keep card interactive on error
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="approval-card" style={{ marginTop: 6 }}>
+      <div className="approval-head">
+        <span className="approval-title">
+          <CalendarClock size={15} className="approval-hand" />
+          {name}
+        </span>
+        {resolved ? (
+          <span className={`approval-status-pill ${resolved === 'added' ? 'approved' : 'denied'}`}>
+            {resolved}
+          </span>
+        ) : null}
+      </div>
+      {schedule ? (
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <Clock size={11} />
+          <span>{schedule}</span>
+        </div>
+      ) : null}
+      {description ? (
+        <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.45 }}>{description}</div>
+      ) : null}
+      {!resolved ? (
+        <div className="approval-actions">
+          <button
+            type="button"
+            className="btn-caramel"
+            disabled={busy}
+            onClick={() => void act('add')}
+          >
+            Add Routine
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busy}
+            style={{ borderRadius: 9, padding: '6px 12px', fontSize: 13 }}
+            onClick={() => void act('dismiss')}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SignInPromptCard({
+  itemId,
+  data,
+  client,
+  demoMode,
+  onDismiss,
+}: {
+  itemId: string;
+  data: Record<string, unknown>;
+  client?: AcornClient;
+  demoMode?: boolean;
+  onDismiss?: (itemId: string) => void;
+}) {
+  const initialDismissed = Boolean(data.dismissed || data.state === 'dismissed' || data.status === 'dismissed');
+  const [dismissed, setDismissed] = useState(initialDismissed);
+  const [busy, setBusy] = useState(false);
+
+  const title =
+    typeof data.title === 'string'
+      ? data.title
+      : typeof data.service === 'string'
+        ? `Sign in to ${data.service}`
+        : typeof data.provider === 'string'
+          ? `Sign in to ${data.provider}`
+          : typeof data.name === 'string'
+            ? `Sign in to ${data.name}`
+            : 'Sign-in required';
+  const message =
+    typeof data.message === 'string'
+      ? data.message
+      : typeof data.description === 'string'
+        ? data.description
+        : typeof data.reason === 'string'
+          ? data.reason
+          : undefined;
+  const rawUrl = typeof data.url === 'string' ? data.url : undefined;
+  const safeUrl = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined;
+
+  const dismiss = async () => {
+    if (busy || dismissed) return;
+    setBusy(true);
+    try {
+      if (onDismiss) {
+        onDismiss(itemId);
+      } else if (client && !demoMode) {
+        await client.dismissSignInItem(itemId);
+      }
+      setDismissed(true);
+    } catch {
+      // Keep interactive on error
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="approval-card" style={{ marginTop: 6 }}>
+      <div className="approval-head">
+        <span className="approval-title">
+          <KeyRound size={15} className="approval-hand" />
+          {title}
+        </span>
+        {dismissed ? <span className="approval-status-pill denied">dismissed</span> : null}
+      </div>
+      {message ? (
+        <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.45 }}>{message}</div>
+      ) : null}
+      {!dismissed ? (
+        <div className="approval-actions">
+          {safeUrl ? (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-caramel"
+              style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            >
+              Sign in
+              <ExternalLink size={12} />
+            </a>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busy}
+            style={{ borderRadius: 9, padding: '6px 12px', fontSize: 13 }}
+            onClick={() => void dismiss()}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function ToolCallPill({
@@ -454,6 +1028,8 @@ export function ThreadView({
   isStreaming,
   inspectorOpen,
   skills,
+  client,
+  demoMode,
   onToggleInspector,
   onSendMessage,
   onCancelTurn,
@@ -467,6 +1043,10 @@ export function ThreadView({
   onStopItem,
   onRetryItem,
   onExportThread,
+  onSuggestNext,
+  onReorderQueue,
+  onActRoutineSuggestion,
+  onDismissSignIn,
 }: ThreadViewProps) {
   const [draft, setDraft] = useState('');
   const [files, setFiles] = useState<File[]>([]);
@@ -478,6 +1058,8 @@ export function ThreadView({
   const [searchQuery, setSearchQuery] = useState('');
   const [popoverDismissedFor, setPopoverDismissedFor] = useState<string | null>(null);
   const [popoverIndex, setPopoverIndex] = useState(0);
+  const [speakingItemId, setSpeakingItemId] = useState<string | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
 
   const threadPaneRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -486,6 +1068,37 @@ export function ThreadView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  const stopSpeech = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    setSpeakingItemId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopSpeech();
+    };
+  }, []);
+
+  useEffect(() => {
+    stopSpeech();
+  }, [chat?.id]);
 
   useEffect(() => {
     if (!searchQuery.trim()) {
@@ -639,6 +1252,104 @@ export function ThreadView({
       authorLabel,
     });
     textareaRef.current?.focus();
+  };
+
+  const speakWithBrowserFallback = (itemId: string, text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setSpeakingItemId(null);
+      return;
+    }
+    try {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.onend = () => setSpeakingItemId((curr) => (curr === itemId ? null : curr));
+      utterance.onerror = () => setSpeakingItemId((curr) => (curr === itemId ? null : curr));
+      setSpeakingItemId(itemId);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setSpeakingItemId(null);
+    }
+  };
+
+  const toggleReadAloud = async (item: Item) => {
+    const text = item.text.trim();
+    if (!text) return;
+    if (speakingItemId === item.id) {
+      stopSpeech();
+      return;
+    }
+    stopSpeech();
+
+    if (client && !demoMode) {
+      setSpeakingItemId(item.id);
+      try {
+        const blob = await client.getSpeech(text, bot?.voiceId);
+        const url = URL.createObjectURL(blob);
+        audioUrlRef.current = url;
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        audio.onended = () => {
+          stopSpeech();
+        };
+        audio.onerror = () => {
+          if (audioUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            audioUrlRef.current = null;
+          }
+          audioRef.current = null;
+          speakWithBrowserFallback(item.id, text);
+        };
+        await audio.play();
+        return;
+      } catch {
+        speakWithBrowserFallback(item.id, text);
+        return;
+      }
+    }
+
+    speakWithBrowserFallback(item.id, text);
+  };
+
+  const handleSuggestReply = async () => {
+    if (suggesting) return;
+    setSuggesting(true);
+    try {
+      let suggestion: string | null = null;
+      if (onSuggestNext) {
+        suggestion = await onSuggestNext();
+      } else if (client && !demoMode) {
+        const res = await client.suggestNext(chat.id);
+        suggestion = res?.text ?? null;
+      } else if (demoMode) {
+        suggestion = 'Thanks — can you walk me through the next steps?';
+      }
+      if (suggestion && suggestion.trim()) {
+        setDraft(suggestion.trim());
+        textareaRef.current?.focus();
+      }
+    } catch {
+      // Silently ignore suggestion failures
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
+  const handleReorderQueue = async (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= queue.length || fromIdx === toIdx) return;
+    const next = [...queue];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    const nextIds = next.map((q) => q.id);
+    if (onReorderQueue) {
+      onReorderQueue(nextIds);
+      return;
+    }
+    if (client && !demoMode) {
+      try {
+        await client.reorderQueue(chat.id, nextIds);
+      } catch {
+        // Ignore reorder errors silently
+      }
+    }
   };
 
   const toggleDictation = async () => {
@@ -843,6 +1554,12 @@ export function ThreadView({
                   ) : null}
                   <div className="user-msg-pill">
                     <MarkdownView content={item.text} />
+                    <AttachmentList
+                      attachments={item.attachments}
+                      alignRight
+                      client={client}
+                      demoMode={demoMode}
+                    />
                   </div>
                   <div className="user-msg-time">{formatTime(item.createdAt)}</div>
                   <ReactionBar
@@ -929,6 +1646,36 @@ export function ThreadView({
 
                     {item.text ? <MarkdownView content={item.text} /> : null}
 
+                    <AttachmentList
+                      attachments={item.attachments}
+                      client={client}
+                      demoMode={demoMode}
+                    />
+
+                    {item.text ? (
+                      <LinkPreviewChips text={item.text} client={client} demoMode={demoMode} />
+                    ) : null}
+
+                    {item.routineSuggestion ? (
+                      <RoutineSuggestionCard
+                        itemId={item.id}
+                        data={item.routineSuggestion}
+                        client={client}
+                        demoMode={demoMode}
+                        onAct={onActRoutineSuggestion}
+                      />
+                    ) : null}
+
+                    {item.signInPrompt ? (
+                      <SignInPromptCard
+                        itemId={item.id}
+                        data={item.signInPrompt}
+                        client={client}
+                        demoMode={demoMode}
+                        onDismiss={onDismissSignIn}
+                      />
+                    ) : null}
+
                     {item.errorRecovery?.canRetry ? (
                       <div
                         className="error-recovery-bar"
@@ -970,12 +1717,34 @@ export function ThreadView({
                       />
                     ) : null}
 
-                    <ReactionBar
-                      item={item}
-                      hovered={isHovered}
-                      onReactItem={onReactItem}
-                    onReply={() => startReply(item, authorLabel)}
-                    />
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
+                      <ReactionBar
+                        item={item}
+                        hovered={isHovered}
+                        onReactItem={onReactItem}
+                        onReply={() => startReply(item, authorLabel)}
+                      />
+                      {item.text.trim() ? (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={speakingItemId === item.id ? 'Stop reading aloud' : 'Read aloud'}
+                          aria-label={speakingItemId === item.id ? 'Stop reading aloud' : 'Read aloud'}
+                          aria-pressed={speakingItemId === item.id}
+                          onClick={() => void toggleReadAloud(item)}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            padding: 0,
+                            opacity: speakingItemId === item.id || isHovered ? 1 : 0.45,
+                            color: speakingItemId === item.id ? 'var(--accent)' : 'var(--text-muted)',
+                            transition: 'opacity 0.12s ease',
+                          }}
+                        >
+                          {speakingItemId === item.id ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -1000,27 +1769,69 @@ export function ThreadView({
       </div>
 
       {queue.length > 0 ? (
-        <div className="queue-bar">
-          <div className="queue-bar-text">
-            <strong>Queued ({queue.length}):</strong> {queue[0].text}
-          </div>
-          <div className="queue-bar-actions">
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onQueueOp('steer', queue[0].id)}
+        <div
+          className="queue-bar"
+          style={
+            queue.length > 1
+              ? { flexDirection: 'column', alignItems: 'stretch', gap: 6 }
+              : undefined
+          }
+        >
+          {queue.map((q, idx) => (
+            <div
+              key={q.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                width: '100%',
+              }}
             >
-              Send now
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onQueueOp('delete', queue[0].id)}
-              title="Remove queued message"
-            >
-              <Trash2 size={12} />
-            </button>
-          </div>
+              <div className="queue-bar-text">
+                <strong>{idx === 0 ? `Queued (${queue.length}):` : `#${idx + 1}:`}</strong> {q.text}
+              </div>
+              <div className="queue-bar-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={idx === 0}
+                  onClick={() => void handleReorderQueue(idx, idx - 1)}
+                  title="Move up"
+                  aria-label="Move queued message up"
+                  style={{ padding: '3px 5px' }}
+                >
+                  <ArrowUp size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={idx === queue.length - 1}
+                  onClick={() => void handleReorderQueue(idx, idx + 1)}
+                  title="Move down"
+                  aria-label="Move queued message down"
+                  style={{ padding: '3px 5px' }}
+                >
+                  <ArrowDown size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onQueueOp('steer', q.id)}
+                >
+                  Send now
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onQueueOp('delete', q.id)}
+                  title="Remove queued message"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
 
@@ -1192,6 +2003,22 @@ export function ThreadView({
                 >
                   <Sparkles size={12} className="composer-model-ico" />
                   <span>{modelPillLabel}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="composer-model-pill"
+                  onClick={() => void handleSuggestReply()}
+                  disabled={suggesting}
+                  title="Suggest reply"
+                  aria-label="Suggest reply"
+                  style={{
+                    color: suggesting ? 'var(--text-muted)' : 'var(--accent)',
+                    opacity: suggesting ? 0.65 : 1,
+                  }}
+                >
+                  <Sparkles size={12} />
+                  <span>{suggesting ? 'Thinking…' : 'Suggest reply'}</span>
                 </button>
               </div>
 

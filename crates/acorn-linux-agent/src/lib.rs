@@ -74,6 +74,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/agent/connect", post(post_connect))
         .route("/api/ws", get(proxy::proxy_ws))
         .route("/api/{*path}", any(proxy::proxy_http))
+        .route("/rtc", any(proxy::proxy_rtc))
+        .route("/rtc/{*path}", any(proxy::proxy_rtc))
         .route("/connect", any(proxy::proxy_http))
         .route("/hooks/{*path}", any(proxy::proxy_http))
         .layer(cors)

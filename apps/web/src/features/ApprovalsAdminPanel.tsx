@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -86,6 +86,14 @@ export function ApprovalsAdminPanel({ client, bots, demoMode }: ApprovalsAdminPa
   const [ruleDesc, setRuleDesc] = useState('');
   const [ruleEnd, setRuleEnd] = useState('');
   const [preview, setPreview] = useState<RulePreview | null>(null);
+
+  // Auto-decision inspection
+  const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(null);
+  const [selectedDecision, setSelectedDecision] = useState<AutoDecision | null>(null);
+  const [decisionDetailLoading, setDecisionDetailLoading] = useState(false);
+  const [decisionDetailError, setDecisionDetailError] = useState<string | null>(null);
+  const [decisionRuleEnd, setDecisionRuleEnd] = useState('');
+  const latestDecisionReqRef = useRef<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -263,6 +271,91 @@ export function ApprovalsAdminPanel({ client, bots, demoMode }: ApprovalsAdminPa
       setNotice('Safety check settings saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update safety settings.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleInspectDecision = async (dec: AutoDecision) => {
+    if (selectedDecisionId === dec.id) {
+      latestDecisionReqRef.current = null;
+      setSelectedDecisionId(null);
+      setSelectedDecision(null);
+      setDecisionDetailError(null);
+      setDecisionDetailLoading(false);
+      return;
+    }
+    latestDecisionReqRef.current = dec.id;
+    setSelectedDecisionId(dec.id);
+    setSelectedDecision(dec);
+    setDecisionDetailError(null);
+    if (demoMode) {
+      setDecisionDetailLoading(false);
+      return;
+    }
+    setDecisionDetailLoading(true);
+    try {
+      const full = await client.getDecision(dec.id);
+      if (latestDecisionReqRef.current === dec.id) {
+        setSelectedDecision(full);
+      }
+    } catch (err) {
+      if (latestDecisionReqRef.current === dec.id) {
+        setDecisionDetailError(err instanceof Error ? err.message : 'Failed to load decision details.');
+      }
+    } finally {
+      if (latestDecisionReqRef.current === dec.id) {
+        setDecisionDetailLoading(false);
+      }
+    }
+  };
+
+  const handleCloseDecision = () => {
+    latestDecisionReqRef.current = null;
+    setSelectedDecisionId(null);
+    setSelectedDecision(null);
+    setDecisionDetailError(null);
+    setDecisionDetailLoading(false);
+    setDecisionRuleEnd('');
+  };
+
+  const handleCreateRuleFromDecision = async (
+    dec: AutoDecision,
+    action: 'allow' | 'deny' | 'ask',
+  ) => {
+    const key = `dec-rule-${dec.id}-${action}`;
+    setBusyKey(key);
+    setError(null);
+    setDecisionDetailError(null);
+    try {
+      const end = decisionRuleEnd.trim() || undefined;
+      if (demoMode) {
+        setRules((prev) => [
+          {
+            id: `rule-demo-${Date.now()}`,
+            botId: dec.botId || null,
+            action,
+            match: {
+              tool: dec.tool || undefined,
+              pattern: dec.title || undefined,
+            },
+            description: `${action} ${dec.tool || dec.title}`,
+            hits: 0,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      } else {
+        await client.createRuleFromDecision(dec.id, { action, ...(end ? { end } : {}) });
+        const freshRules = await client.getApprovalRules(includeEnded);
+        setRules(freshRules);
+      }
+      setDecisionRuleEnd('');
+      setNotice(`Created "${action}" rule from decision "${dec.title}".`);
+    } catch (err) {
+      setDecisionDetailError(
+        err instanceof Error ? err.message : `Failed to create ${action} rule from decision.`,
+      );
     } finally {
       setBusyKey(null);
     }
@@ -716,9 +809,167 @@ export function ApprovalsAdminPanel({ client, bots, demoMode }: ApprovalsAdminPa
 
       {/* Auto-Decisions Log */}
       <div className="panel-card">
-        <h3 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          <History size={16} color="var(--accent)" /> Auto-Decisions Log
-        </h3>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, margin: 0 }}>
+            <History size={16} color="var(--accent)" /> Auto-Decisions Log
+          </h3>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            Click a row to inspect details or create a rule
+          </span>
+        </div>
+
+        {selectedDecision ? (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: 12,
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--accent)',
+              background: 'var(--bg-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 14 }}>{selectedDecision.title}</strong>
+                  <span
+                    className={`risk-badge ${
+                      selectedDecision.decision === 'allow' ? 'risk-low' : 'risk-high'
+                    }`}
+                  >
+                    {selectedDecision.decision}
+                  </span>
+                  {selectedDecision.risk ? (
+                    <span
+                      className={`risk-badge ${
+                        selectedDecision.risk === 'high'
+                          ? 'risk-high'
+                          : selectedDecision.risk === 'medium'
+                            ? 'risk-medium'
+                            : 'risk-low'
+                      }`}
+                    >
+                      risk: {selectedDecision.risk}
+                    </span>
+                  ) : null}
+                  {decisionDetailLoading ? (
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading details…</span>
+                  ) : null}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', marginTop: 3 }}>
+                  id={selectedDecision.id} · {new Date(selectedDecision.at).toLocaleString()}
+                </div>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={handleCloseDecision}>
+                <X size={13} /> Close
+              </button>
+            </div>
+
+            {decisionDetailError ? (
+              <div className="error-banner" style={{ margin: 0 }}>{decisionDetailError}</div>
+            ) : null}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                gap: 8,
+                fontSize: 12.5,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Bot</div>
+                <div>{botName(selectedDecision.botId)}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Tool</div>
+                <div><code>{selectedDecision.tool || '—'}</code></div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Decided By</div>
+                <div><code>{selectedDecision.by}</code></div>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Reason</div>
+                <div>{selectedDecision.reason || '—'}</div>
+              </div>
+            </div>
+
+            {selectedDecision.summary ? (
+              <div style={{ fontSize: 12.5 }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>Summary</div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border)',
+                    fontSize: 11.5,
+                    fontFamily: 'var(--font-mono)',
+                    whiteSpace: 'pre-wrap',
+                    overflowX: 'auto',
+                  }}
+                >
+                  {selectedDecision.summary}
+                </pre>
+              </div>
+            ) : null}
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
+                paddingTop: 8,
+                borderTop: '1px solid var(--border)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>Create Rule:</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busyKey?.startsWith(`dec-rule-${selectedDecision.id}-`)}
+                  onClick={() => void handleCreateRuleFromDecision(selectedDecision, 'allow')}
+                >
+                  <Check size={12} /> Allow
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={busyKey?.startsWith(`dec-rule-${selectedDecision.id}-`)}
+                  onClick={() => void handleCreateRuleFromDecision(selectedDecision, 'deny')}
+                >
+                  <X size={12} /> Deny
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyKey?.startsWith(`dec-rule-${selectedDecision.id}-`)}
+                  onClick={() => void handleCreateRuleFromDecision(selectedDecision, 'ask')}
+                >
+                  <ShieldAlert size={12} /> Ask
+                </button>
+              </div>
+              <input
+                type="text"
+                className="text-input"
+                style={{ width: 170, fontSize: 12 }}
+                placeholder="Expiry (optional, e.g. 24h)"
+                value={decisionRuleEnd}
+                onChange={(e) => setDecisionRuleEnd(e.target.value)}
+                aria-label="Rule expiry"
+              />
+            </div>
+          </div>
+        ) : null}
+
         {decisions.length === 0 ? (
           <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No automated decisions recorded yet.</div>
         ) : (
@@ -734,27 +985,46 @@ export function ApprovalsAdminPanel({ client, bots, demoMode }: ApprovalsAdminPa
               </tr>
             </thead>
             <tbody>
-              {decisions.map((d) => (
-                <tr key={d.id}>
-                  <td style={{ fontSize: 12, fontFamily: 'var(--font-mono)' }}>
-                    {new Date(d.at).toLocaleString()}
-                  </td>
-                  <td>{botName(d.botId)}</td>
-                  <td>
-                    <div>{d.title}</div>
-                    {d.tool ? (
-                      <code style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.tool}</code>
-                    ) : null}
-                  </td>
-                  <td>
-                    <span className={`risk-badge ${d.decision === 'allow' ? 'risk-low' : 'risk-high'}`}>
-                      {d.decision}
-                    </span>
-                  </td>
-                  <td><code>{d.by}</code></td>
-                  <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{d.reason || '—'}</td>
-                </tr>
-              ))}
+              {decisions.map((d) => {
+                const isSelected = selectedDecisionId === d.id;
+                return (
+                  <tr
+                    key={d.id}
+                    tabIndex={0}
+                    role="button"
+                    aria-expanded={isSelected}
+                    onClick={() => void handleInspectDecision(d)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleInspectDecision(d);
+                      }
+                    }}
+                    style={{
+                      cursor: 'pointer',
+                      background: isSelected ? 'var(--accent-soft)' : undefined,
+                    }}
+                  >
+                    <td style={{ fontSize: 12, fontFamily: 'var(--font-mono)' }}>
+                      {new Date(d.at).toLocaleString()}
+                    </td>
+                    <td>{botName(d.botId)}</td>
+                    <td>
+                      <div>{d.title}</div>
+                      {d.tool ? (
+                        <code style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.tool}</code>
+                      ) : null}
+                    </td>
+                    <td>
+                      <span className={`risk-badge ${d.decision === 'allow' ? 'risk-low' : 'risk-high'}`}>
+                        {d.decision}
+                      </span>
+                    </td>
+                    <td><code>{d.by}</code></td>
+                    <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{d.reason || '—'}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Mic, Play, Plus, RefreshCw, Save, Trash2, Volume2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Fingerprint,
+  Mic,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import type { AcornClient } from '../api/client.ts';
 import type { VoiceOverview, VoiceSettings, VoiceTerm } from '../api/types.ts';
 
@@ -47,6 +59,14 @@ const DEMO_TERMS: VoiceTerm[] = [
   { id: 'term-demo-1', term: 'Acorn', say: 'AY-corn', heard: ['a corn', 'acorns'] },
 ];
 
+const DEMO_VOICE_SERVER: Record<string, unknown> = {
+  state: 'ok',
+  url: 'http://localhost:8880',
+  version: 'demo-1.0.0',
+  stt: { ready: true, model: 'whisper-small' },
+  tts: { ready: true, provider: 'elevenlabs' },
+};
+
 export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
   const [overview, setOverview] = useState<VoiceOverview | null>(null);
   const [draft, setDraft] = useState<VoiceSettings | null>(null);
@@ -54,6 +74,22 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
   const [voices, setVoices] = useState<{ id: string; name: string; category?: string }[]>([]);
   const [terms, setTerms] = useState<VoiceTerm[]>([]);
   const [testResult, setTestResult] = useState<string | null>(null);
+
+  // Voice server diagnostics
+  const [voiceServer, setVoiceServer] = useState<Record<string, unknown> | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [serverLoading, setServerLoading] = useState(false);
+
+  // Voice print enrollment
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newTerm, setNewTerm] = useState('');
   const [newSay, setNewSay] = useState('');
@@ -80,6 +116,25 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
     [client, demoMode],
   );
 
+  const loadVoiceServer = useCallback(async () => {
+    setServerLoading(true);
+    setServerError(null);
+    if (demoMode) {
+      setVoiceServer(DEMO_VOICE_SERVER);
+      setServerLoading(false);
+      return;
+    }
+    try {
+      const info = await client.getVoiceServer();
+      setVoiceServer(info);
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Failed to load voice server diagnostics.');
+      setVoiceServer(null);
+    } finally {
+      setServerLoading(false);
+    }
+  }, [client, demoMode]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -89,6 +144,8 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
       setCallWordsText(DEMO_OVERVIEW.settings.callWords.join(', '));
       setVoices(DEMO_VOICES);
       setTerms(DEMO_TERMS);
+      setVoiceServer(DEMO_VOICE_SERVER);
+      setServerError(null);
       setLoading(false);
       return;
     }
@@ -96,6 +153,7 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
       const [ov, termList] = await Promise.all([
         client.getVoiceOverview(),
         client.getVoiceTerms(),
+        loadVoiceServer(),
       ]);
       setOverview(ov);
       setDraft({ ...ov.settings });
@@ -107,11 +165,131 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, [client, demoMode, loadVoices]);
+  }, [client, demoMode, loadVoiceServer, loadVoices]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recordedUrl) {
+        URL.revokeObjectURL(recordedUrl);
+      }
+    };
+  }, [recordedUrl]);
+
+  const clearRecordedAudio = () => {
+    if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+    setRecordedUrl(null);
+    setRecordedBlob(null);
+    setRecordSeconds(0);
+  };
+
+  const handleStartRecording = async () => {
+    setError(null);
+    clearRecordedAudio();
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('Audio recording is not supported in this browser. Upload an audio file instead.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        if (blob.size > 0) {
+          setRecordedBlob(blob);
+          setRecordedUrl(URL.createObjectURL(blob));
+        }
+        setRecording(false);
+        if (recordTimerRef.current !== null) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Microphone access denied.');
+    }
+  };
+
+  const handleStopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleTeachVoicePrint = async (audio: Blob) => {
+    setBusyKey('teach-print');
+    setError(null);
+    try {
+      if (demoMode) {
+        setOverview((prev) =>
+          prev ? { ...prev, voicePrint: { taught: true, at: new Date().toISOString() } } : prev,
+        );
+      } else {
+        const res = await client.teachVoicePrint(audio);
+        const at = typeof res.at === 'string' ? res.at : new Date().toISOString();
+        const taught = typeof res.taught === 'boolean' ? res.taught : true;
+        setOverview((prev) => (prev ? { ...prev, voicePrint: { taught, at } } : prev));
+      }
+      clearRecordedAudio();
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setNotice('Voice print saved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to teach voice print.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleVoiceFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    void handleTeachVoicePrint(file);
+  };
+
+  const handleForgetVoicePrint = async () => {
+    if (!window.confirm('Forget the enrolled voice print?')) return;
+    setBusyKey('forget-print');
+    setError(null);
+    try {
+      if (!demoMode) await client.forgetVoicePrint();
+      setOverview((prev) => (prev ? { ...prev, voicePrint: { taught: false } } : prev));
+      setNotice('Voice print forgotten.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to forget voice print.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -477,6 +655,173 @@ export function VoiceAdminPanel({ client, demoMode }: VoiceAdminPanelProps) {
           {loading ? 'Loading voice configuration…' : 'Voice settings unavailable.'}
         </div>
       )}
+
+      {/* Voice Server Diagnostics & Voice Print */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+          gap: 14,
+        }}
+      >
+        <div className="panel-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, margin: 0 }}>
+              <Activity size={16} color="var(--accent)" /> Voice Server Diagnostics
+            </h3>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={serverLoading}
+              onClick={() => void loadVoiceServer()}
+            >
+              <RefreshCw size={12} /> Refresh
+            </button>
+          </div>
+          {serverError ? (
+            <div className="error-banner" style={{ marginBottom: 0 }}>{serverError}</div>
+          ) : voiceServer ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                {typeof voiceServer.state === 'string' || typeof voiceServer.status === 'string' ? (
+                  <span
+                    className={`risk-badge ${
+                      (voiceServer.state ?? voiceServer.status) === 'ok' ||
+                      (voiceServer.state ?? voiceServer.status) === 'ready'
+                        ? 'risk-low'
+                        : 'risk-medium'
+                    }`}
+                  >
+                    {String(voiceServer.state ?? voiceServer.status)}
+                  </span>
+                ) : null}
+                {typeof voiceServer.version === 'string' ? (
+                  <span className="approval-status-pill">v{voiceServer.version}</span>
+                ) : null}
+                {typeof voiceServer.url === 'string' ? (
+                  <code style={{ fontSize: 12, color: 'var(--text-muted)' }}>{voiceServer.url}</code>
+                ) : null}
+              </div>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 10,
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  fontSize: 11.5,
+                  fontFamily: 'var(--font-mono)',
+                  overflowX: 'auto',
+                  maxHeight: 200,
+                }}
+              >
+                {JSON.stringify(voiceServer, null, 2)}
+              </pre>
+            </div>
+          ) : (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              {serverLoading ? 'Checking voice server…' : 'No voice server diagnostics available.'}
+            </div>
+          )}
+        </div>
+
+        <div className="panel-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, margin: 0 }}>
+              <Fingerprint size={16} color="var(--accent)" /> Voice Print
+            </h3>
+            <span
+              className={`risk-badge ${overview?.voicePrint?.taught ? 'risk-low' : 'risk-medium'}`}
+            >
+              {overview?.voicePrint?.taught ? 'Taught' : 'Not enrolled'}
+            </span>
+          </div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+            {overview?.voicePrint?.taught
+              ? `Voice print is enrolled${overview.voicePrint.at ? ` (${new Date(overview.voicePrint.at).toLocaleString()})` : ''}.`
+              : 'Record a short sample or upload an audio clip to enroll your voice print.'}
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*"
+            style={{ display: 'none' }}
+            onChange={handleVoiceFileChange}
+          />
+
+          <div className="badge-row" style={{ marginBottom: recordedUrl ? 10 : 0 }}>
+            {!recording ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busyKey === 'teach-print'}
+                onClick={() => void handleStartRecording()}
+              >
+                <Mic size={13} /> Record Sample
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={handleStopRecording}
+              >
+                <Square size={12} /> Stop ({recordSeconds}s)
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busyKey === 'teach-print' || recording}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={13} /> Upload Audio
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={!overview?.voicePrint?.taught || busyKey === 'forget-print' || recording}
+              onClick={() => void handleForgetVoicePrint()}
+            >
+              <Trash2 size={12} /> Forget Voice Print
+            </button>
+          </div>
+
+          {recordedUrl && recordedBlob ? (
+            <div
+              style={{
+                padding: 10,
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border)',
+                background: 'var(--bg-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <audio controls src={recordedUrl} style={{ width: '100%', height: 34 }} />
+              <div className="badge-row">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busyKey === 'teach-print'}
+                  onClick={() => void handleTeachVoicePrint(recordedBlob)}
+                >
+                  <Fingerprint size={13} /> Teach Voice Print
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyKey === 'teach-print'}
+                  onClick={clearRecordedAudio}
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
 
       {/* Pronunciation Terms */}
       <div className="panel-card">

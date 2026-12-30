@@ -332,19 +332,33 @@ export function normalizeItem(raw: unknown): Item {
         ? 'system'
         : 'assistant';
 
+  const rawAttachments = Array.isArray(data.attachments)
+    ? data.attachments
+    : Array.isArray(r.attachments)
+      ? r.attachments
+      : undefined;
+
   const item: Item = {
     id: asString(r.id),
+    clientId: asString(r.clientId) || asString(data.clientId) || undefined,
     threadId: asString(r.threadId),
     seq: typeof r.seq === 'number' ? r.seq : undefined,
     kind,
     role,
     botId: author.type === 'bot' ? asString(author.id) || undefined : undefined,
     text: typeof r.text === 'string' ? r.text : '',
+    attachments: rawAttachments ? (rawAttachments as Item['attachments']) : undefined,
     reactions: Array.isArray(r.reactions) ? (r.reactions as Item['reactions']) : undefined,
     replyTo: data.replyTo ? (data.replyTo as Item['replyTo']) : undefined,
     createdAt: asString(r.createdAt, new Date().toISOString()),
     status,
   };
+
+  if (kind === 'routine_suggestion') {
+    item.routineSuggestion = data;
+  } else if (kind === 'sign_in') {
+    item.signInPrompt = data;
+  }
 
   if (kind === 'thinking') {
     item.thinking = item.text;
@@ -400,6 +414,38 @@ export function normalizeItem(raw: unknown): Item {
   }
 
   return item;
+}
+
+/**
+ * Reconciles an incoming HTTP or WebSocket item into a thread's item list
+ * without duplicating optimistic user messages.
+ */
+export function reconcileThreadItem(list: Item[], incoming: Item): Item[] {
+  const byId = list.findIndex((x) => x.id === incoming.id);
+  if (byId >= 0) {
+    return list.map((x, i) => (i === byId ? { ...x, ...incoming, clientId: incoming.clientId ?? x.clientId } : x));
+  }
+  if (incoming.clientId) {
+    const byClient = list.findIndex((x) => x.clientId === incoming.clientId);
+    if (byClient >= 0) {
+      return list.map((x, i) => (i === byClient ? { ...x, ...incoming, clientId: incoming.clientId } : x));
+    }
+  }
+  if (incoming.role === 'user') {
+    const incomingText = incoming.text.trim();
+    const byOptimistic = list.findIndex(
+      (x) =>
+        x.id.startsWith('optimistic-') &&
+        x.role === 'user' &&
+        x.text.trim() === incomingText,
+    );
+    if (byOptimistic >= 0) {
+      return list.map((x, i) =>
+        i === byOptimistic ? { ...x, ...incoming, clientId: incoming.clientId ?? x.clientId } : x,
+      );
+    }
+  }
+  return [...list, incoming];
 }
 
 export function normalizeRoutine(raw: unknown): Routine {
@@ -1520,5 +1566,301 @@ export class AcornClient {
   }
   async getAudioDevices(): Promise<AudioDevice[]> {
     return normalizeAudioDevices(await this.request('/agent/audio/devices'));
+  }
+
+  // --- Complete Non-Apple Route Parity (Wave 2: remaining 72 routes) ---
+  // Chat list sections & pins
+  async addChatSection(name: string, chatIds?: string[]): Promise<ChatList> {
+    return this.request('/api/chat-list/sections', { method: 'POST', body: JSON.stringify({ name, chatIds }) });
+  }
+  async updateChatSection(id: string, patch: { name?: string; index?: number; folded?: boolean }): Promise<ChatList> {
+    return this.request(`/api/chat-list/sections/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async deleteChatSection(id: string): Promise<ChatList> {
+    return this.request(`/api/chat-list/sections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  async putChatPins(ids: string[]): Promise<ChatList> {
+    return this.request('/api/chat-list/pins', { method: 'PUT', body: JSON.stringify({ ids }) });
+  }
+
+  // Threads, uploads, suggestions & item cards
+  async markUnread(threadId: string, seq?: number): Promise<void> {
+    await this.request(`/api/threads/${encodeURIComponent(threadId)}/unread`, { method: 'POST', body: JSON.stringify({ seq }) });
+  }
+  async reorderQueue(threadId: string, itemIds: string[]): Promise<void> {
+    await this.request(`/api/threads/${encodeURIComponent(threadId)}/queue`, { method: 'PUT', body: JSON.stringify({ itemIds }) });
+  }
+  async suggestNext(threadId: string): Promise<{ text: string }> {
+    return this.request(`/api/threads/${encodeURIComponent(threadId)}/suggestion`, { method: 'POST', body: JSON.stringify({}) });
+  }
+  async actRoutineSuggestion(itemId: string, action: 'add' | 'dismiss', routine?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request(`/api/items/${encodeURIComponent(itemId)}/routine-suggestion`, { method: 'POST', body: JSON.stringify({ action, routine }) });
+  }
+  async dismissSignInItem(itemId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/items/${encodeURIComponent(itemId)}/sign-in/dismiss`, { method: 'POST', body: JSON.stringify({}) });
+  }
+  uploadUrl(uploadId: string): string {
+    return `${this.baseUrl}/api/uploads/${encodeURIComponent(uploadId)}`;
+  }
+  async getUploadBlob(uploadId: string): Promise<Blob> {
+    const res = await fetch(this.uploadUrl(uploadId), { headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    if (!res.ok) throw new ApiError(res.status, 'upload_fetch_failed', `Failed to load upload (${res.status})`);
+    return res.blob();
+  }
+
+  // Sessions & side chats
+  async undoFreshSession(botId: string): Promise<void> {
+    await this.request(`/api/bots/${encodeURIComponent(botId)}/session/fresh/undo`, { method: 'POST' });
+  }
+  async getSideChat(botId: string): Promise<Record<string, unknown> | null> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/side`);
+  }
+  async moveSideChat(sideId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/side/${encodeURIComponent(sideId)}/move`, { method: 'POST', body: JSON.stringify({}) });
+  }
+  async closeSideChat(sideId: string): Promise<void> {
+    await this.request(`/api/side/${encodeURIComponent(sideId)}`, { method: 'DELETE' });
+  }
+
+  // Link previews
+  async getLinkPreview(url: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/link-previews?url=${encodeURIComponent(url)}`);
+  }
+  async getLinkPreviewSettings(): Promise<{ enabled: boolean }> {
+    return this.request('/api/link-previews/settings');
+  }
+  async putLinkPreviewSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+    return this.request('/api/link-previews/settings', { method: 'PUT', body: JSON.stringify({ enabled }) });
+  }
+  linkPreviewIconUrl(key: string): string {
+    return `${this.baseUrl}/api/link-previews/${encodeURIComponent(key)}/icon`;
+  }
+
+  // Bots sharing & model lists
+  async previewBotShare(botId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/bots/${encodeURIComponent(botId)}/share`);
+  }
+  async shareBot(botId: string, body: Record<string, unknown> = {}): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/api/bots/${encodeURIComponent(botId)}/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new ApiError(res.status, 'bot_share_failed', `Failed to export bot (${res.status})`);
+    return res.blob();
+  }
+  async getBotImportPage(importId: string): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/bot-imports/${encodeURIComponent(importId)}/page`, {
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'bot_import_page_failed', `Failed to load import page (${res.status})`);
+    return res.text();
+  }
+  async getAgentModels(agentId: string): Promise<Record<string, unknown>[]> {
+    const raw = await this.request<{ models?: Record<string, unknown>[] } | Record<string, unknown>[]>(`/api/agents/${encodeURIComponent(agentId)}/models`);
+    return Array.isArray(raw) ? raw : raw.models ?? [];
+  }
+  async getProviderModels(providerId: string): Promise<Record<string, unknown>[]> {
+    const raw = await this.request<{ models?: Record<string, unknown>[] } | Record<string, unknown>[]>(`/api/providers/${encodeURIComponent(providerId)}/models`);
+    return Array.isArray(raw) ? raw : raw.models ?? [];
+  }
+
+  // Meetings extended controls
+  async pauseMeeting(id: string): Promise<Meeting> {
+    return normalizeMeeting(await this.request(`/api/meetings/${encodeURIComponent(id)}/pause`, { method: 'POST' }));
+  }
+  async resumeMeeting(id: string): Promise<Meeting> {
+    return normalizeMeeting(await this.request(`/api/meetings/${encodeURIComponent(id)}/resume`, { method: 'POST' }));
+  }
+  async abandonMeeting(id: string): Promise<Meeting> {
+    return normalizeMeeting(await this.request(`/api/meetings/${encodeURIComponent(id)}/abandon`, { method: 'POST' }));
+  }
+  async addMeetingSegments(id: string, segments: Record<string, unknown>[]): Promise<void> {
+    await this.request(`/api/meetings/${encodeURIComponent(id)}/segments`, { method: 'POST', body: JSON.stringify({ segments }) });
+  }
+  async editMeetingSegment(meetingId: string, segId: string, patch: { text?: string; speakerId?: string }): Promise<Record<string, unknown>> {
+    return this.request(`/api/meetings/${encodeURIComponent(meetingId)}/segments/${encodeURIComponent(segId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async editMeetingSpeaker(meetingId: string, speakerId: string, patch: { name?: string; mergeInto?: string; isMe?: boolean }): Promise<Record<string, unknown>> {
+    return this.request(`/api/meetings/${encodeURIComponent(meetingId)}/speakers/${encodeURIComponent(speakerId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async exportMeeting(id: string, format: 'md' | 'txt' | 'srt' | 'vtt' | 'json' = 'md'): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/api/meetings/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}`, {
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'meeting_export_failed', `Failed to export meeting (${res.status})`);
+    return res.blob();
+  }
+  async patchMeetingSettings(patch: Record<string, unknown>): Promise<MeetingSetup> {
+    return this.request('/api/meetings/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async putMeetingCalendar(body: Record<string, unknown>): Promise<MeetingSetup> {
+    return this.request('/api/meetings/cal', { method: 'PUT', body: JSON.stringify(body) });
+  }
+  async deleteMeetingCalendar(): Promise<MeetingSetup> {
+    return this.request('/api/meetings/cal', { method: 'DELETE' });
+  }
+  async deleteCalendarFeed(id: string): Promise<MeetingSetup> {
+    return this.request(`/api/meetings/feeds/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  async configureMeetingZoom(body: { clientId: string; clientSecret: string }): Promise<MeetingSetup> {
+    return this.request('/api/meetings/joiner/zoom', { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  // Backups extended controls
+  async uploadBackup(file: Blob): Promise<BackupOverview> {
+    return this.request('/api/backups/upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+  }
+  async downloadBackup(id: string, passphrase?: string): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/api/backups/${encodeURIComponent(id)}/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) },
+      body: JSON.stringify(passphrase ? { passphrase } : {}),
+    });
+    if (!res.ok) throw new ApiError(res.status, 'backup_download_failed', `Failed to download backup (${res.status})`);
+    return res.blob();
+  }
+  async unlockBackup(id: string, passphrase: string): Promise<BackupOverview> {
+    return this.request(`/api/backups/${encodeURIComponent(id)}/unlock`, { method: 'POST', body: JSON.stringify({ passphrase }) });
+  }
+  async listOffsiteFiles(): Promise<{ name: string; size: number; createdAt: string }[]> {
+    const raw = await this.request<{ files?: { name: string; size: number; createdAt: string }[] } | { name: string; size: number; createdAt: string }[]>('/api/backups/offsite/files');
+    return Array.isArray(raw) ? raw : raw.files ?? [];
+  }
+  async fetchOffsiteFile(name: string): Promise<BackupOverview> {
+    return this.request(`/api/backups/offsite/files/${encodeURIComponent(name)}/fetch`, { method: 'POST', body: JSON.stringify({}) });
+  }
+
+  // Event sources & routine triggers
+  async getEventSources(): Promise<{ sources: Record<string, unknown>[]; accounts: Record<string, unknown>[] }> {
+    return this.request('/api/event-sources');
+  }
+  async sampleEventSource(botId: string, event: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('/api/event-sources/sample', { method: 'POST', body: JSON.stringify({ botId, event }) });
+  }
+  async createEventAccount(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('/api/event-accounts', { method: 'POST', body: JSON.stringify(body) });
+  }
+  async deleteEventAccount(id: string): Promise<void> {
+    await this.request(`/api/event-accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  async getEventAccountOptions(id: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/event-accounts/${encodeURIComponent(id)}/options`);
+  }
+  async putTriggerSigningSecret(routineId: string, triggerId: string, secret: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/routines/${encodeURIComponent(routineId)}/triggers/${encodeURIComponent(triggerId)}/signing-secret`, {
+      method: 'PUT',
+      body: JSON.stringify({ secret }),
+    });
+  }
+  async deleteTriggerSigningSecret(routineId: string, triggerId: string): Promise<void> {
+    await this.request(`/api/routines/${encodeURIComponent(routineId)}/triggers/${encodeURIComponent(triggerId)}/signing-secret`, {
+      method: 'DELETE',
+    });
+  }
+  async checkRoutineTrigger(routineId: string, triggerId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/routines/${encodeURIComponent(routineId)}/triggers/${encodeURIComponent(triggerId)}/check`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  // Approvals decisions
+  async getDecision(id: string): Promise<AutoDecision> {
+    return this.request(`/api/decisions/${encodeURIComponent(id)}`);
+  }
+  async createRuleFromDecision(id: string, body: { action: 'allow' | 'deny' | 'ask'; end?: string }): Promise<Record<string, unknown>> {
+    return this.request(`/api/decisions/${encodeURIComponent(id)}/rule`, { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  // Channels, connections, mail & calendars
+  async deleteChannelChat(channelId: string, chatId: string): Promise<void> {
+    await this.request(`/api/channels/${encodeURIComponent(channelId)}/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+  }
+  async linkChannel(channelId: string, body: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}/link`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async signinChannel(channelId: string, body: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.request(`/api/channels/${encodeURIComponent(channelId)}/signin`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async finishConnectionOAuth(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('/api/connections/oauth/finish', { method: 'POST', body: JSON.stringify(body) });
+  }
+  async patchMailSettings(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('/api/mail/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async startMicrosoftMail(body: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.request('/api/mail/microsoft/start', { method: 'POST', body: JSON.stringify(body) });
+  }
+  async finishMicrosoftMail(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request('/api/mail/microsoft/finish', { method: 'POST', body: JSON.stringify(body) });
+  }
+  async checkCalendarAccount(id: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/calendars/accounts/${encodeURIComponent(id)}/check`, { method: 'POST', body: JSON.stringify({}) });
+  }
+
+  // Chief of Staff extended controls
+  async patchChiefWork(botId: string, workId: string, patch: Record<string, unknown>): Promise<WorkItem> {
+    return this.request(`/api/chief/${encodeURIComponent(botId)}/work/${encodeURIComponent(workId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+  }
+  async deleteChiefWork(botId: string, workId: string): Promise<void> {
+    await this.request(`/api/chief/${encodeURIComponent(botId)}/work/${encodeURIComponent(workId)}`, { method: 'DELETE' });
+  }
+  async deleteChiefLesson(botId: string, lessonId: string): Promise<void> {
+    await this.request(`/api/chief/${encodeURIComponent(botId)}/lessons/${encodeURIComponent(lessonId)}`, { method: 'DELETE' });
+  }
+  async sendChiefFeedback(toldId: string, feedback: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request(`/api/chief/told/${encodeURIComponent(toldId)}/feedback`, { method: 'POST', body: JSON.stringify(feedback) });
+  }
+
+  // Files, pages, skills, usage prices, voice server/print, current device
+  async downloadFilesZip(root: string, filePath = '/'): Promise<Blob> {
+    const params = new URLSearchParams({ root, path: filePath });
+    const res = await fetch(`${this.baseUrl}/api/files/zip?${params.toString()}`, {
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'zip_failed', `Failed to download zip (${res.status})`);
+    return res.blob();
+  }
+  async findFiles(botId: string, paths: string[]): Promise<Record<string, unknown>> {
+    return this.request('/api/files/find', { method: 'POST', body: JSON.stringify({ botId, paths }) });
+  }
+  async getCollectionChanges(pageId: string, name: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/pages/${encodeURIComponent(pageId)}/data/${encodeURIComponent(name)}/changes`);
+  }
+  async getPageVersion(pageId: string, version: number): Promise<PageVersion & { content?: string }> {
+    return this.request(`/api/pages/${encodeURIComponent(pageId)}/versions/${version}`);
+  }
+  async getSkillFile(name: string, filePath: string): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/skills/${encodeURIComponent(name)}/file?path=${encodeURIComponent(filePath)}`, {
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'skill_file_failed', `Failed to load skill file (${res.status})`);
+    return res.text();
+  }
+  async getSkillImportFile(importId: string, filePath: string): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/skill-imports/${encodeURIComponent(importId)}/file?path=${encodeURIComponent(filePath)}`, {
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'skill_import_file_failed', `Failed to load import file (${res.status})`);
+    return res.text();
+  }
+  async getUsagePrices(): Promise<{ refresh: boolean; asOf: string }> {
+    return this.request('/api/usage/prices');
+  }
+  async putUsagePrices(refresh: boolean): Promise<{ refresh: boolean; asOf: string }> {
+    return this.request('/api/usage/prices', { method: 'PUT', body: JSON.stringify({ refresh }) });
+  }
+  async getVoiceServer(): Promise<Record<string, unknown>> {
+    return this.request('/api/voice/server');
+  }
+  async teachVoicePrint(audio: Blob): Promise<Record<string, unknown>> {
+    return this.request('/api/voice/print', { method: 'POST', headers: { 'Content-Type': audio.type || 'audio/webm' }, body: audio });
+  }
+  async forgetVoicePrint(): Promise<void> {
+    await this.request('/api/voice/print', { method: 'DELETE' });
+  }
+  async patchCurrentDevice(name: string): Promise<Device> {
+    return this.request('/api/devices/me', { method: 'PATCH', body: JSON.stringify({ name }) });
   }
 }

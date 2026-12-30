@@ -57,6 +57,12 @@ pub struct ComputerSafety {
     next_id: u64,
 }
 
+/// Number of oldest entries to remove before appending to a bounded log.
+/// The configured capacity is always at least one.
+pub(crate) fn log_evictions_before_push(len: usize, capacity: usize) -> usize {
+    len.saturating_sub(capacity - 1)
+}
+
 impl ComputerSafety {
     pub fn new(is_enabled: bool, own_pid: Option<u32>) -> Self {
         let mut allowed_mask: u32 = 0;
@@ -233,9 +239,8 @@ impl ComputerSafety {
             outcome: ComputerLogOutcome::Running,
             duration_ms: None,
         };
-        while self.log.len() >= self.max_log_entries {
-            self.log.pop_front();
-        }
+        let evictions = log_evictions_before_push(self.log.len(), self.max_log_entries);
+        drop(self.log.drain(..evictions));
         self.log.push_back(entry);
         self.running_count = self.running_count.saturating_add(1);
         if !self.recent_bots.iter().any(|b| b == bot_id) {

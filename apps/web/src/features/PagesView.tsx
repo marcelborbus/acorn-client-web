@@ -3,6 +3,7 @@ import {
   BarChart3,
   Columns3,
   Database,
+  Eye,
   FileCode2,
   FileText,
   History,
@@ -316,6 +317,11 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
 
   const [trackerView, setTrackerView] = useState<TrackerViewMode>('table');
   const [showVersions, setShowVersions] = useState(false);
+  const [previewedVersion, setPreviewedVersion] = useState<(PageVersion & { content?: string }) | null>(null);
+  const [loadingVersionPreview, setLoadingVersionPreview] = useState(false);
+  const [showChangeLog, setShowChangeLog] = useState(false);
+  const [changeLog, setChangeLog] = useState<Record<string, unknown> | null>(null);
+  const [loadingChangeLog, setLoadingChangeLog] = useState(false);
   const [showAddRow, setShowAddRow] = useState(false);
   const [newRowCells, setNewRowCells] = useState<Record<string, unknown>>({});
   const [confirmDeletePage, setConfirmDeletePage] = useState(false);
@@ -414,6 +420,9 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
     setConfirmDeletePage(false);
     setShowAddRow(false);
     setNewRowCells({});
+    setPreviewedVersion(null);
+    setShowChangeLog(false);
+    setChangeLog(null);
     setNotice(null);
     setRowsByCollection({});
 
@@ -538,6 +547,49 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
   }, [activePage, liveCollections, rowsByCollection]);
+
+  const handlePreviewVersion = async (version: number) => {
+    if (!activePage || demoMode) return;
+    setLoadingVersionPreview(true);
+    setNotice(null);
+    try {
+      const detail = await client.getPageVersion(activePage.id, version);
+      setPreviewedVersion(detail);
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : `Failed to load version ${version}.`,
+      });
+    } finally {
+      setLoadingVersionPreview(false);
+    }
+  };
+
+  const handleToggleChangeLog = async () => {
+    if (!activePage || !activeCollection) return;
+    if (showChangeLog) {
+      setShowChangeLog(false);
+      return;
+    }
+    setShowChangeLog(true);
+    if (demoMode) {
+      setChangeLog({ changes: [] });
+      return;
+    }
+    setLoadingChangeLog(true);
+    setNotice(null);
+    try {
+      const data = await client.getCollectionChanges(activePage.id, activeCollection.name);
+      setChangeLog(data);
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to load change log.',
+      });
+    } finally {
+      setLoadingChangeLog(false);
+    }
+  };
 
   const handleRestoreVersion = async (version: number) => {
     if (!activePage || demoMode) return;
@@ -921,15 +973,25 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
                               <td>{v.source}</td>
                               <td>{formatBytes(v.size)}</td>
                               <td>{new Date(v.createdAt).toLocaleString()}</td>
-                              <td style={{ textAlign: 'right' }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={busyAction || isCurrent}
-                                  onClick={() => void handleRestoreVersion(v.version)}
-                                >
-                                  <RotateCcw size={12} /> Restore
-                                </button>
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'inline-flex', gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    disabled={loadingVersionPreview}
+                                    onClick={() => void handlePreviewVersion(v.version)}
+                                  >
+                                    <Eye size={12} /> Preview
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    disabled={busyAction || isCurrent}
+                                    onClick={() => void handleRestoreVersion(v.version)}
+                                  >
+                                    <RotateCcw size={12} /> Restore
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -937,6 +999,50 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
                       </tbody>
                     </table>
                   )}
+                  {loadingVersionPreview ? (
+                    <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 10 }}>
+                      Loading version preview…
+                    </div>
+                  ) : previewedVersion ? (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: 12,
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-subtle)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <strong style={{ fontSize: 13 }}>
+                          Preview — v{previewedVersion.version}: {previewedVersion.title}
+                        </strong>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setPreviewedVersion(null)}
+                        >
+                          <X size={13} /> Close
+                        </button>
+                      </div>
+                      {activePage.kind === 'markdown' ? (
+                        <MarkdownView content={previewedVersion.content ?? ''} />
+                      ) : (
+                        <pre
+                          style={{
+                            margin: 0,
+                            maxHeight: 260,
+                            overflow: 'auto',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 12,
+                            whiteSpace: 'pre-wrap',
+                          }}
+                        >
+                          {previewedVersion.content ?? '(empty)'}
+                        </pre>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -1030,6 +1136,8 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
                                 setSelectedCollectionName(col.name);
                                 setShowAddRow(false);
                                 setNewRowCells({});
+                                setShowChangeLog(false);
+                                setChangeLog(null);
                               }}
                             >
                               {col.title || col.name} ({col.rowCount})
@@ -1077,6 +1185,15 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
 
                       <button
                         type="button"
+                        className={`btn btn-sm ${showChangeLog ? 'btn-primary' : ''}`}
+                        disabled={!activeCollection}
+                        onClick={() => void handleToggleChangeLog()}
+                        title="Toggle collection change log"
+                      >
+                        <History size={12} /> Change Log
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-sm"
                         disabled={busyAction || !activeCollection}
                         onClick={() => void handleUndoCollection()}
@@ -1094,6 +1211,46 @@ export function PagesView({ client, pages, bots, demoMode, onPagesChanged }: Pag
                       </button>
                     </div>
                   </div>
+
+                  {showChangeLog ? (
+                    <div
+                      style={{
+                        padding: 12,
+                        marginBottom: 12,
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-subtle)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <strong style={{ fontSize: 12.5 }}>Change Log</strong>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setShowChangeLog(false)}
+                        >
+                          Close
+                        </button>
+                      </div>
+                      {loadingChangeLog ? (
+                        <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>Loading change log…</div>
+                      ) : changeLog ? (
+                        <pre
+                          style={{
+                            margin: 0,
+                            maxHeight: 220,
+                            overflow: 'auto',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 11.5,
+                          }}
+                        >
+                          {JSON.stringify(changeLog, null, 2)}
+                        </pre>
+                      ) : (
+                        <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>No changes recorded.</div>
+                      )}
+                    </div>
+                  ) : null}
 
                   {showAddRow && activeCollection ? (
                     <div

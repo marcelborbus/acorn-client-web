@@ -108,6 +108,8 @@ fn screen_geometry_matches_swift_tests() {
     let g3 = ScreenGeometry::new(0.0, 0.0, 1280.0, 800.0, 1.0);
     assert_eq!(g3.image_size(), (1280, 800));
     assert_eq!(g3.screen_point(10.0, 20.0), (10.5, 20.5));
+    assert_eq!(g2.screen_point(f64::NAN, f64::INFINITY), (-2560.0, -129.0));
+    assert_eq!(g2.screen_point(100.0, f64::NEG_INFINITY), (px, -129.0));
 }
 
 #[test]
@@ -194,6 +196,15 @@ fn safety_enforces_kill_switch_cooldown_self_pid_and_log_bound() {
         let _ = safety.begin(&ComputerCommand::Screenshot, ComputerAction::Screenshot, "b", "B", None, 10_000 + i as u64).unwrap();
     }
     assert_eq!(safety.log().len(), MAX_LOG_ENTRIES);
+    assert_eq!(safety.log().front().unwrap().timestamp_ms, 10_025);
+    assert_eq!(safety.log().back().unwrap().timestamp_ms, 10_324);
+
+    let mut safety = safety.with_max_log_entries(2);
+    safety.begin(&ComputerCommand::Screenshot, ComputerAction::Screenshot, "b", "B", None, 10_325).unwrap();
+    assert_eq!(
+        safety.log().iter().map(|entry| entry.timestamp_ms).collect::<Vec<_>>(),
+        [10_324, 10_325]
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::ws::{Message as AxumMsg, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
@@ -90,6 +90,39 @@ pub async fn proxy_http(State(state): State<AppState>, req: Request) -> Response
                 .into_response()
         }
     }
+}
+
+pub async fn proxy_rtc(State(state): State<AppState>, req: Request) -> Response {
+    let is_upgrade = req
+        .headers()
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+
+    if is_upgrade {
+        let path_and_query = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or(req.uri().path());
+        let ws_base = state
+            .upstream_url
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        let target = format!("{ws_base}{path_and_query}");
+        let auth_header = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let Ok(ws_upgrade) = WebSocketUpgrade::from_request(req, &state).await else {
+            return (StatusCode::BAD_REQUEST, "Invalid WebSocket upgrade").into_response();
+        };
+        return ws_upgrade.on_upgrade(move |client_ws| handle_ws_tunnel(client_ws, target, auth_header));
+    }
+
+    proxy_http(State(state), req).await
 }
 
 pub async fn proxy_ws(

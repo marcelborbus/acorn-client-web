@@ -44,8 +44,8 @@ impl ScreenGeometry {
             return (nw.max(1), nh.max(1));
         }
         let f = (limit as f64) / (long_edge as f64);
-        let iw = round_positive_to_u32((nw as f64) * f).max(1);
-        let ih = round_positive_to_u32((nh as f64) * f).max(1);
+        let iw = bounded_image_dimension(round_positive_to_u32((nw as f64) * f), nw, limit);
+        let ih = bounded_image_dimension(round_positive_to_u32((nh as f64) * f), nh, limit);
         (iw, ih)
     }
 
@@ -64,10 +64,8 @@ impl ScreenGeometry {
         let sy = self.height / (ih as f64);
         let max_x = (self.origin_x + self.width - 1.0).max(self.origin_x);
         let max_y = (self.origin_y + self.height - 1.0).max(self.origin_y);
-        let raw_x = self.origin_x + (image_x + 0.5) * sx;
-        let raw_y = self.origin_y + (image_y + 0.5) * sy;
-        let px = clamp_finite(raw_x, self.origin_x, max_x);
-        let py = clamp_finite(raw_y, self.origin_y, max_y);
+        let px = map_axis(image_x, sx, self.origin_x, max_x);
+        let py = map_axis(image_y, sy, self.origin_y, max_y);
         (px, py)
     }
 
@@ -97,8 +95,20 @@ fn round_positive_to_u32(x: f64) -> u32 {
     }
 }
 
+/// Bounds the rounded result using the positive native dimension and image limit.
+pub(crate) fn bounded_image_dimension(rounded: u32, native: u32, limit: u32) -> u32 {
+    rounded.min(native).min(limit).max(1)
+}
+
+pub(crate) fn map_axis(image_point: f64, scale: f64, origin: f64, upper: f64) -> f64 {
+    if !image_point.is_finite() {
+        return origin;
+    }
+    clamp_finite(origin + (image_point + 0.5) * scale, origin, upper)
+}
+
 #[inline]
-fn clamp_finite(v: f64, lo: f64, hi: f64) -> f64 {
+pub(crate) fn clamp_finite(v: f64, lo: f64, hi: f64) -> f64 {
     if !v.is_finite() {
         return lo;
     }

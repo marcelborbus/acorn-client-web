@@ -264,6 +264,7 @@ export interface TurnSummaryMeta {
 
 export interface Item {
   id: string;
+  clientId?: string;
   threadId: string;
   seq?: number;
   kind?: string;
@@ -279,6 +280,8 @@ export interface Item {
   turnSummary?: TurnSummaryMeta;
   dividerLabel?: string;
   errorRecovery?: { cause?: string; canRetry?: boolean; resumeAt?: string; state?: string };
+  routineSuggestion?: Record<string, unknown>;
+  signInPrompt?: Record<string, unknown>;
   createdAt: string;
   status: 'streaming' | 'completed' | 'queued' | 'error' | 'cancelled';
 }
@@ -989,6 +992,56 @@ export interface AgentStatus {
   pid?: number;
   upstreamUrl?: string;
   recentLog: AgentActionLogEntry[];
+}
+
+export interface LinkPreview {
+  key: string;
+  url: string;
+  title?: string;
+  description?: string;
+  site?: string;
+  hasIcon?: boolean;
+}
+
+export interface EventSourceCatalogItem {
+  id: string;
+  name: string;
+  description?: string;
+  events: { id: string; name: string; description?: string }[];
+  filters?: { id: string; name: string; kind?: string }[];
+}
+
+export interface EventAccount {
+  id: string;
+  source: string;
+  name: string;
+  status?: string;
+  createdAt?: string;
+}
+
+export interface EventSourcesOverview {
+  sources: EventSourceCatalogItem[];
+  accounts: EventAccount[];
+}
+
+export interface PriceSettings {
+  refresh: boolean;
+  asOf: string;
+}
+
+export interface OffsiteBackupFile {
+  name: string;
+  size: number;
+  createdAt: string;
+}
+
+export interface SideChatState {
+  id: string;
+  botId: string;
+  threadId?: string;
+  question?: string;
+  items?: Item[];
+  createdAt?: string;
 }
 
 export interface AudioDevice {

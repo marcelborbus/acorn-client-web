@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Bell,
+  CloudDownload,
   CloudUpload,
   Copy,
   Download,
   HardDrive,
   Laptop,
+  Link2,
+  LockOpen,
   RefreshCw,
   RotateCcw,
   Save,
   Stethoscope,
   Terminal,
   Trash2,
+  Upload,
   Wrench,
 } from 'lucide-react';
 import type { AcornClient } from '../api/client.ts';
@@ -21,6 +25,7 @@ import type {
   DeletedItem,
   Device,
   NtfySettings,
+  OffsiteBackupFile,
   ServerCheck,
   ServerStorage,
   ServerUpdate,
@@ -87,6 +92,10 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
   const [offsiteRegion, setOffsiteRegion] = useState('');
   const [offsiteEndpoint, setOffsiteEndpoint] = useState('');
   const [offsiteSecret, setOffsiteSecret] = useState('');
+  const [offsiteFiles, setOffsiteFiles] = useState<OffsiteBackupFile[]>([]);
+  const [loadingOffsiteFiles, setLoadingOffsiteFiles] = useState(false);
+  const [unlockPassphrases, setUnlockPassphrases] = useState<Record<string, string>>({});
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -290,6 +299,129 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
     }
   };
 
+  const handleUploadBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusyKey('upload');
+    setError(null);
+    try {
+      if (demoMode) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                backups: [
+                  {
+                    id: `bkp-upload-${Date.now()}`,
+                    kind: 'uploaded',
+                    createdAt: new Date().toISOString(),
+                    size: file.size,
+                    locked: false,
+                  },
+                  ...prev.backups,
+                ],
+              }
+            : prev,
+        );
+      } else {
+        applyOverview(await client.uploadBackup(file));
+      }
+      setNotice(`Uploaded backup "${file.name}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload backup.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDownloadBackup = async (id: string) => {
+    if (demoMode) {
+      setNotice(`Download unavailable in demo mode for "${id}".`);
+      return;
+    }
+    setBusyKey(`dl-${id}`);
+    setError(null);
+    try {
+      const passphrase = unlockPassphrases[id]?.trim() || undefined;
+      const blob = await client.downloadBackup(id, passphrase);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${id}.acorn-backup`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice(`Downloaded backup "${id}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download backup.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUnlockBackup = async (id: string) => {
+    const passphrase = unlockPassphrases[id]?.trim() ?? '';
+    if (!passphrase) return;
+    setBusyKey(`unlock-${id}`);
+    setError(null);
+    try {
+      if (demoMode) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                backups: prev.backups.map((b) => (b.id === id ? { ...b, locked: false } : b)),
+              }
+            : prev,
+        );
+      } else {
+        applyOverview(await client.unlockBackup(id, passphrase));
+      }
+      setUnlockPassphrases((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setNotice(`Unlocked backup "${id}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlock backup.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleListOffsiteFiles = async () => {
+    setLoadingOffsiteFiles(true);
+    setError(null);
+    try {
+      if (demoMode) {
+        setOffsiteFiles([]);
+        setNotice('Offsite file listing requires a live server.');
+      } else {
+        const files = await client.listOffsiteFiles();
+        setOffsiteFiles(files);
+        setNotice(`Found ${files.length} offsite backup file${files.length === 1 ? '' : 's'}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to list offsite files.');
+    } finally {
+      setLoadingOffsiteFiles(false);
+    }
+  };
+
+  const handleFetchOffsiteFile = async (name: string) => {
+    setBusyKey(`fetch-${name}`);
+    setError(null);
+    try {
+      if (!demoMode) applyOverview(await client.fetchOffsiteFile(name));
+      setNotice(`Fetched offsite backup "${name}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch offsite file.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleCopyOffsite = async () => {
     setBusyKey('offsite-copy');
     setError(null);
@@ -310,6 +442,12 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
           Manage automated backups, offsite SFTP/S3 replication, restores, and disk storage.
         </div>
         <div className="badge-row">
+          <input
+            ref={uploadInputRef}
+            type="file"
+            style={{ display: 'none' }}
+            onChange={(e) => void handleUploadBackup(e)}
+          />
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -317,6 +455,14 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
             onClick={() => void handleStartBackup()}
           >
             <Archive size={13} /> Backup Now
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busyKey === 'upload'}
+            onClick={() => uploadInputRef.current?.click()}
+          >
+            <Upload size={13} /> Upload Backup
           </button>
           <button
             type="button"
@@ -392,7 +538,43 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
                   <td style={{ fontSize: 12 }}>{new Date(b.createdAt).toLocaleString()}</td>
                   <td>{formatBytes(b.size)}</td>
                   <td>
-                    <div className="badge-row">
+                    <div className="badge-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                      {b.locked ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <input
+                            type="password"
+                            className="text-input"
+                            style={{ width: 130, padding: '3px 7px', fontSize: 11.5 }}
+                            placeholder="Passphrase"
+                            value={unlockPassphrases[b.id] ?? ''}
+                            onChange={(e) =>
+                              setUnlockPassphrases((prev) => ({
+                                ...prev,
+                                [b.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleUnlockBackup(b.id);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={!unlockPassphrases[b.id]?.trim() || busyKey === `unlock-${b.id}`}
+                            onClick={() => void handleUnlockBackup(b.id)}
+                          >
+                            <LockOpen size={12} /> Unlock
+                          </button>
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyKey === `dl-${b.id}`}
+                        onClick={() => void handleDownloadBackup(b.id)}
+                      >
+                        <Download size={12} /> Download
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -632,6 +814,58 @@ export function BackupsPanel({ client, demoMode }: ServerOpsPanelProps) {
         </form>
       </div>
 
+      {/* Offsite Files */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, margin: 0 }}>
+            <CloudDownload size={16} color="var(--accent)" /> Offsite Files ({offsiteFiles.length})
+          </h3>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={loadingOffsiteFiles}
+            onClick={() => void handleListOffsiteFiles()}
+          >
+            <RefreshCw size={12} /> {loadingOffsiteFiles ? 'Loading…' : 'List Offsite Files'}
+          </button>
+        </div>
+        {offsiteFiles.length === 0 ? (
+          <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            Click &ldquo;List Offsite Files&rdquo; to browse snapshots stored on your offsite destination.
+          </div>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Created</th>
+                <th>Size</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {offsiteFiles.map((f) => (
+                <tr key={f.name}>
+                  <td><code>{f.name}</code></td>
+                  <td style={{ fontSize: 12 }}>{new Date(f.createdAt).toLocaleString()}</td>
+                  <td>{formatBytes(f.size)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busyKey === `fetch-${f.name}`}
+                      onClick={() => void handleFetchOffsiteFile(f.name)}
+                    >
+                      <Download size={12} /> Fetch
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
       {/* Storage Breakdown */}
       <div className="panel-card">
         <h3 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -688,6 +922,7 @@ const DEMO_DOCTOR: ServerCheck[] = [
 
 export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
   const [devices, setDevices] = useState<Device[]>([]);
+  const [currentDeviceName, setCurrentDeviceName] = useState('');
   const [pairingRights, setPairingRights] = useState<'all' | 'approve' | 'chat'>('all');
   const [pairingCode, setPairingCode] = useState<{ code: string; expiresAt: string; rights: string } | null>(null);
 
@@ -695,6 +930,7 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
   const [doctor, setDoctor] = useState<ServerCheck[]>([]);
   const [diagnostics, setDiagnostics] = useState<string | null>(null);
   const [detailedLog, setDetailedLog] = useState(false);
+  const [linkPreviewsEnabled, setLinkPreviewsEnabled] = useState(false);
 
   const [ntfy, setNtfy] = useState<NtfySettings>({
     enabled: false,
@@ -731,18 +967,20 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
       });
       setDoctor(DEMO_DOCTOR);
       setDetailedLog(false);
+      setLinkPreviewsEnabled(true);
       setDeleted([]);
       setLoading(false);
       return;
     }
     try {
-      const [devs, upd, doc, logSet, ntfyRes, delList] = await Promise.all([
+      const [devs, upd, doc, logSet, ntfyRes, delList, lpSet] = await Promise.all([
         client.getDevices(),
         client.getServerUpdate(),
         client.getDoctor(),
         client.getLogSettings(),
         client.getNtfy(),
         client.getDeleted(),
+        client.getLinkPreviewSettings().catch(() => null),
       ]);
       setDevices(devs);
       setUpdateInfo(upd);
@@ -750,6 +988,7 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
       setDetailedLog(logSet.detailed);
       setNtfy(ntfyRes);
       setDeleted(delList);
+      if (lpSet) setLinkPreviewsEnabled(Boolean(lpSet.enabled));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load server admin data.');
     } finally {
@@ -760,6 +999,48 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleRenameCurrentDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = currentDeviceName.trim();
+    if (!trimmed) return;
+    setBusyKey('rename-me');
+    setError(null);
+    try {
+      if (demoMode) {
+        setDevices((prev) =>
+          prev.map((d, idx) => (idx === 0 ? { ...d, name: trimmed } : d)),
+        );
+      } else {
+        const updated = await client.patchCurrentDevice(trimmed);
+        setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      }
+      setCurrentDeviceName('');
+      setNotice(`Current device renamed to "${trimmed}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to rename current device.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleLinkPreviews = async (next: boolean) => {
+    setBusyKey('link-previews');
+    setError(null);
+    try {
+      if (demoMode) {
+        setLinkPreviewsEnabled(next);
+      } else {
+        const res = await client.putLinkPreviewSettings(next);
+        setLinkPreviewsEnabled(res.enabled);
+      }
+      setNotice(`Link previews ${next ? 'enabled' : 'disabled'}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update link preview settings.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handlePatchDevice = async (id: string, rights: 'all' | 'approve' | 'chat') => {
     setBusyKey(`dev-${id}`);
@@ -1022,6 +1303,37 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
           </div>
         </div>
 
+        <form
+          onSubmit={handleRenameCurrentDevice}
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            marginBottom: 12,
+            padding: '8px 10px',
+            borderRadius: 'var(--radius-sm)',
+            border: '1px solid var(--border)',
+            background: 'var(--bg-subtle)',
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>Current device name:</span>
+          <input
+            className="text-input"
+            style={{ flex: 1, minWidth: 180, padding: '5px 9px', fontSize: 12.5 }}
+            placeholder="Rename this device…"
+            value={currentDeviceName}
+            onChange={(e) => setCurrentDeviceName(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="btn btn-sm"
+            disabled={busyKey === 'rename-me' || !currentDeviceName.trim()}
+          >
+            <Save size={12} /> Rename
+          </button>
+        </form>
+
         {pairingCode ? (
           <div
             style={{
@@ -1263,6 +1575,29 @@ export function ServerAdminPanel({ client, demoMode }: ServerOpsPanelProps) {
             Click &ldquo;Load Diagnostics&rdquo; to inspect a redacted server support bundle.
           </div>
         )}
+      </div>
+
+      {/* Link Previews */}
+      <div className="panel-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 4 }}>
+              <Link2 size={16} color="var(--accent)" /> Link Previews
+            </h3>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+              Fetch titles, descriptions, and favicons for URLs shared in chats.
+            </div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={linkPreviewsEnabled}
+              disabled={busyKey === 'link-previews'}
+              onChange={(e) => void handleToggleLinkPreviews(e.target.checked)}
+            />
+            Enabled
+          </label>
+        </div>
       </div>
 
       {/* ntfy Push Notifications */}

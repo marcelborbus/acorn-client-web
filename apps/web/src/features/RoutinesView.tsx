@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CalendarClock,
+  CheckCircle2,
   Clock,
   Edit3,
   Eye,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Square,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
 import type { AcornClient } from '../api/client.ts';
@@ -202,7 +204,7 @@ export function RoutinesView({
   demoMode,
   onRoutinesChanged,
 }: RoutinesViewProps) {
-  const [tab, setTab] = useState<'routines' | 'week'>('routines');
+  const [tab, setTab] = useState<'routines' | 'week' | 'events'>('routines');
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -211,6 +213,9 @@ export function RoutinesView({
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<RoutineFormState>(() => defaultForm(bots));
   const [saving, setSaving] = useState(false);
+  const [triggerBusyId, setTriggerBusyId] = useState<string | null>(null);
+  const [triggerCheckResult, setTriggerCheckResult] = useState<Record<string, string>>({});
+  const [signingSecretDrafts, setSigningSecretDrafts] = useState<Record<string, string>>({});
 
   // Runs modal
   const [runsTarget, setRunsTarget] = useState<Routine | null>(null);
@@ -226,10 +231,25 @@ export function RoutinesView({
   const [webhookTarget, setWebhookTarget] = useState<{ routine: Routine; triggerId: string } | null>(null);
   const [webhookData, setWebhookData] = useState<{ key: string; signingSecret: string | null } | null>(null);
   const [webhookLoading, setWebhookLoading] = useState(false);
+  const [webhookSecretDraft, setWebhookSecretDraft] = useState('');
 
   // Week Schedule
   const [week, setWeek] = useState<RoutineWeek | null>(null);
   const [weekLoading, setWeekLoading] = useState(false);
+
+  // Event Sources
+  const [eventSources, setEventSources] = useState<Record<string, unknown>[]>([]);
+  const [eventAccounts, setEventAccounts] = useState<Record<string, unknown>[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [accountSourceDraft, setAccountSourceDraft] = useState('');
+  const [accountLabelDraft, setAccountLabelDraft] = useState('');
+  const [accountConfigDraft, setAccountConfigDraft] = useState('{}');
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountOptions, setAccountOptions] = useState<Record<string, Record<string, unknown>>>({});
+  const [sampleBotId, setSampleBotId] = useState(bots[0]?.id ?? '');
+  const [samplePayload, setSamplePayload] = useState('{\n  "source": "github",\n  "type": "push",\n  "repo": "org/repo"\n}');
+  const [sampleResult, setSampleResult] = useState<Record<string, unknown> | null>(null);
+  const [sampleBusy, setSampleBusy] = useState(false);
 
   const botName = useCallback(
     (botId: string) => bots.find((b) => b.id === botId)?.name ?? botId ?? 'Unknown',
@@ -266,20 +286,262 @@ export function RoutinesView({
     }
   }, [client, demoMode, routines]);
 
+  const loadEventSources = useCallback(async () => {
+    setError(null);
+    if (demoMode) {
+      setEventSources([
+        { id: 'github', name: 'GitHub', description: 'Repository events (push, PR, issues)' },
+        { id: 'linear', name: 'Linear', description: 'Issue status & comment events' },
+      ]);
+      setEventAccounts([
+        { id: 'demo-acct-1', source: 'github', label: 'Demo GitHub Account', status: 'connected' },
+      ]);
+      setAccountSourceDraft((prev) => prev || 'github');
+      return;
+    }
+    setEventsLoading(true);
+    try {
+      const data = await client.getEventSources();
+      const sources = Array.isArray(data.sources) ? data.sources : [];
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      setEventSources(sources);
+      setEventAccounts(accounts);
+      if (!accountSourceDraft && sources.length > 0) {
+        const firstId = String(sources[0].id ?? sources[0].source ?? sources[0].name ?? '');
+        if (firstId) setAccountSourceDraft(firstId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load event sources.');
+    } finally {
+      setEventsLoading(false);
+    }
+  }, [accountSourceDraft, client, demoMode]);
+
   useEffect(() => {
     if (tab === 'week') {
       void loadWeek();
+    } else if (tab === 'events') {
+      void loadEventSources();
     }
-  }, [tab, loadWeek]);
+  }, [tab, loadWeek, loadEventSources]);
+
+  useEffect(() => {
+    if (!sampleBotId && bots[0]?.id) {
+      setSampleBotId(bots[0].id);
+    }
+  }, [bots, sampleBotId]);
+
+  const handleCreateEventAccount = async () => {
+    if (!accountSourceDraft.trim()) {
+      setError('Please select or enter an event source ID.');
+      return;
+    }
+    let parsedConfig: Record<string, unknown> = {};
+    if (accountConfigDraft.trim()) {
+      try {
+        const parsed = JSON.parse(accountConfigDraft);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedConfig = parsed as Record<string, unknown>;
+        }
+      } catch {
+        setError('Account config must be valid JSON.');
+        return;
+      }
+    }
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      const id = `demo-acct-${Date.now()}`;
+      setEventAccounts((prev) => [
+        ...prev,
+        { id, source: accountSourceDraft.trim(), label: accountLabelDraft.trim() || accountSourceDraft.trim(), status: 'connected' },
+      ]);
+      setAccountLabelDraft('');
+      setAccountConfigDraft('{}');
+      setStatusMsg('Demo mode: connected event account.');
+      return;
+    }
+    setAccountBusy(true);
+    try {
+      await client.createEventAccount({
+        ...parsedConfig,
+        source: accountSourceDraft.trim(),
+        ...(accountLabelDraft.trim() ? { label: accountLabelDraft.trim(), name: accountLabelDraft.trim() } : {}),
+      });
+      setAccountLabelDraft('');
+      setAccountConfigDraft('{}');
+      setStatusMsg('Connected event account.');
+      await loadEventSources();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to connect event account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleDeleteEventAccount = async (id: string) => {
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      setEventAccounts((prev) => prev.filter((a) => String(a.id) !== id));
+      setStatusMsg('Demo mode: disconnected event account.');
+      return;
+    }
+    setAccountBusy(true);
+    try {
+      await client.deleteEventAccount(id);
+      setAccountOptions((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setStatusMsg('Disconnected event account.');
+      await loadEventSources();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to disconnect event account.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleInspectAccountOptions = async (id: string) => {
+    setError(null);
+    if (demoMode) {
+      setAccountOptions((prev) => ({
+        ...prev,
+        [id]: { events: ['push', 'pull_request', 'issues'], repos: ['org/demo-repo'] },
+      }));
+      return;
+    }
+    setAccountBusy(true);
+    try {
+      const opts = await client.getEventAccountOptions(id);
+      setAccountOptions((prev) => ({ ...prev, [id]: opts }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load account options.');
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleSampleEvent = async () => {
+    const botId = sampleBotId || bots[0]?.id;
+    if (!botId) {
+      setError('Select a bot to test the sample event payload.');
+      return;
+    }
+    let parsedEvent: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(samplePayload);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Payload must be a JSON object.');
+      }
+      parsedEvent = parsed as Record<string, unknown>;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sample payload must be valid JSON.');
+      return;
+    }
+    setError(null);
+    setSampleResult(null);
+    if (demoMode) {
+      setSampleResult({ matched: true, botId, event: parsedEvent, note: 'Simulated sample check in demo mode.' });
+      return;
+    }
+    setSampleBusy(true);
+    try {
+      setSampleResult(await client.sampleEventSource(botId, parsedEvent));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to test sample event.');
+    } finally {
+      setSampleBusy(false);
+    }
+  };
+
+  const handleCheckTrigger = async (routineId: string, triggerId: string) => {
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      setTriggerCheckResult((prev) => ({ ...prev, [triggerId]: 'Demo check OK (no live trigger hit).' }));
+      return;
+    }
+    setTriggerBusyId(triggerId);
+    try {
+      const res = await client.checkRoutineTrigger(routineId, triggerId);
+      setTriggerCheckResult((prev) => ({ ...prev, [triggerId]: JSON.stringify(res, null, 2) }));
+      setStatusMsg('Trigger check completed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check trigger.');
+    } finally {
+      setTriggerBusyId(null);
+    }
+  };
+
+  const handleSetSigningSecret = async (routineId: string, triggerId: string, secret: string) => {
+    if (!secret.trim()) {
+      setError('Enter a signing secret first.');
+      return;
+    }
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      setWebhookData((prev) => (prev ? { ...prev, signingSecret: secret.trim() } : prev));
+      setSigningSecretDrafts((prev) => ({ ...prev, [triggerId]: '' }));
+      setWebhookSecretDraft('');
+      setStatusMsg('Demo mode: signing secret updated.');
+      return;
+    }
+    setTriggerBusyId(triggerId);
+    try {
+      await client.putTriggerSigningSecret(routineId, triggerId, secret.trim());
+      setSigningSecretDrafts((prev) => ({ ...prev, [triggerId]: '' }));
+      setWebhookSecretDraft('');
+      if (webhookTarget?.routine.id === routineId && webhookTarget.triggerId === triggerId) {
+        setWebhookData((prev) => (prev ? { ...prev, signingSecret: secret.trim() } : prev));
+      }
+      setStatusMsg('Trigger signing secret saved.');
+      onRoutinesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save signing secret.');
+    } finally {
+      setTriggerBusyId(null);
+    }
+  };
+
+  const handleDeleteSigningSecret = async (routineId: string, triggerId: string) => {
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      setWebhookData((prev) => (prev ? { ...prev, signingSecret: null } : prev));
+      setStatusMsg('Demo mode: signing secret removed.');
+      return;
+    }
+    setTriggerBusyId(triggerId);
+    try {
+      await client.deleteTriggerSigningSecret(routineId, triggerId);
+      if (webhookTarget?.routine.id === routineId && webhookTarget.triggerId === triggerId) {
+        setWebhookData((prev) => (prev ? { ...prev, signingSecret: null } : prev));
+      }
+      setStatusMsg('Trigger signing secret removed.');
+      onRoutinesChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove signing secret.');
+    } finally {
+      setTriggerBusyId(null);
+    }
+  };
 
   const openCreate = () => {
     setError(null);
+    setTriggerCheckResult({});
+    setSigningSecretDrafts({});
     setForm(defaultForm(bots));
     setFormOpen(true);
   };
 
   const openEdit = (r: Routine) => {
     setError(null);
+    setTriggerCheckResult({});
+    setSigningSecretDrafts({});
     setForm(formFromRoutine(r, bots));
     setFormOpen(true);
   };
@@ -557,6 +819,13 @@ export function RoutinesView({
           >
             Week Schedule
           </button>
+          <button
+            type="button"
+            className={`chip ${tab === 'events' ? 'active' : ''}`}
+            onClick={() => setTab('events')}
+          >
+            Event Sources
+          </button>
           <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
             <Plus size={14} /> New Routine
           </button>
@@ -701,7 +970,7 @@ export function RoutinesView({
               </table>
             </div>
           )
-        ) : (
+        ) : tab === 'week' ? (
           <div className="panel-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <div>
@@ -759,6 +1028,213 @@ export function RoutinesView({
                 ))}
               </div>
             )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="panel-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <div>
+                  <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Webhook size={16} color="var(--accent)" /> Catalog Event Sources
+                  </h3>
+                  <div className="stage-subtitle">Available event integrations that can trigger routines</div>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={() => void loadEventSources()} disabled={eventsLoading}>
+                  <RefreshCw size={12} /> {eventsLoading ? 'Loading…' : 'Refresh'}
+                </button>
+              </div>
+              {eventsLoading ? (
+                <div className="stage-subtitle">Loading event sources…</div>
+              ) : eventSources.length === 0 ? (
+                <div className="stage-subtitle">No event sources advertised by this server.</div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+                  {eventSources.map((src, idx) => {
+                    const srcId = String(src.id ?? src.source ?? src.name ?? `source-${idx}`);
+                    const srcName = String(src.name ?? src.title ?? srcId);
+                    const srcDesc = typeof src.description === 'string' ? src.description : '';
+                    return (
+                      <div
+                        key={srcId}
+                        style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-subtle)',
+                          padding: 10,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <strong>{srcName}</strong>
+                          <span className="chip">{srcId}</span>
+                        </div>
+                        {srcDesc ? <div className="stage-subtitle">{srcDesc}</div> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="panel-card">
+              <h3 style={{ marginTop: 0 }}>Connected Accounts ({eventAccounts.length})</h3>
+              {eventAccounts.length === 0 ? (
+                <div className="stage-subtitle" style={{ marginBottom: 12 }}>No event accounts connected yet.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+                  {eventAccounts.map((acct, idx) => {
+                    const id = String(acct.id ?? `acct-${idx}`);
+                    const source = String(acct.source ?? acct.kind ?? 'source');
+                    const label = String(acct.label ?? acct.name ?? id);
+                    const status = typeof acct.status === 'string' ? acct.status : '';
+                    const opts = accountOptions[id];
+                    return (
+                      <div
+                        key={id}
+                        style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-subtle)',
+                          padding: 10,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <strong>{label}</strong>
+                            <span className="chip">{source}</span>
+                            {status ? <span className="chip">{status}</span> : null}
+                          </div>
+                          <div className="badge-row">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={accountBusy}
+                              onClick={() => void handleInspectAccountOptions(id)}
+                            >
+                              <Eye size={12} /> Inspect Options
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-quiet-danger"
+                              style={{ padding: '4px 8px', fontSize: 12 }}
+                              disabled={accountBusy}
+                              onClick={() => void handleDeleteEventAccount(id)}
+                            >
+                              <Trash2 size={12} /> Disconnect
+                            </button>
+                          </div>
+                        </div>
+                        {opts ? (
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: 8,
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'var(--bg-elevated)',
+                              border: '1px solid var(--border)',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 11.5,
+                              overflowX: 'auto',
+                            }}
+                          >
+                            {JSON.stringify(opts, null, 2)}
+                          </pre>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>Connect Event Account</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8, marginBottom: 8 }}>
+                  <input
+                    className="text-input"
+                    placeholder="Source ID (e.g. github)"
+                    value={accountSourceDraft}
+                    onChange={(e) => setAccountSourceDraft(e.target.value)}
+                  />
+                  <input
+                    className="text-input"
+                    placeholder="Label / Name (optional)"
+                    value={accountLabelDraft}
+                    onChange={(e) => setAccountLabelDraft(e.target.value)}
+                  />
+                </div>
+                <div className="form-field" style={{ marginBottom: 8 }}>
+                  <label htmlFor="ev-acct-config">Config JSON (credentials / options)</label>
+                  <textarea
+                    id="ev-acct-config"
+                    className="text-input"
+                    rows={3}
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                    value={accountConfigDraft}
+                    onChange={(e) => setAccountConfigDraft(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={accountBusy || !accountSourceDraft.trim()}
+                  onClick={() => void handleCreateEventAccount()}
+                >
+                  <Plus size={12} /> {accountBusy ? 'Connecting…' : 'Connect Account'}
+                </button>
+              </div>
+            </div>
+
+            <div className="panel-card">
+              <h3 style={{ marginTop: 0 }}>Test Sample Payload</h3>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+                <select
+                  className="text-input"
+                  style={{ width: 220 }}
+                  value={sampleBotId}
+                  onChange={(e) => setSampleBotId(e.target.value)}
+                >
+                  {bots.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={sampleBusy}
+                  onClick={() => void handleSampleEvent()}
+                >
+                  <Play size={12} /> {sampleBusy ? 'Testing…' : 'Test Sample'}
+                </button>
+              </div>
+              <textarea
+                className="text-input"
+                rows={5}
+                style={{ fontFamily: 'var(--font-mono)', fontSize: 12, marginBottom: sampleResult ? 8 : 0 }}
+                value={samplePayload}
+                onChange={(e) => setSamplePayload(e.target.value)}
+              />
+              {sampleResult ? (
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 10,
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11.5,
+                    overflowX: 'auto',
+                  }}
+                >
+                  {JSON.stringify(sampleResult, null, 2)}
+                </pre>
+              ) : null}
+            </div>
           </div>
         )}
       </div>
@@ -1008,6 +1484,96 @@ export function RoutinesView({
               </label>
             </div>
 
+            {form.id ? (() => {
+              const editingRoutine = routines.find((x) => x.id === form.id);
+              const existingTriggers = (editingRoutine?.triggers ?? []).filter((t): t is RoutineTrigger & { id: string } => Boolean(t.id));
+              if (!editingRoutine || existingTriggers.length === 0) return null;
+              return (
+                <div className="panel-card" style={{ marginBottom: 14, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>Existing Trigger Actions</div>
+                  {existingTriggers.map((trig) => {
+                    const draft = signingSecretDrafts[trig.id] ?? '';
+                    const isTrigBusy = triggerBusyId === trig.id;
+                    const checkOut = triggerCheckResult[trig.id];
+                    return (
+                      <div
+                        key={trig.id}
+                        style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-subtle)',
+                          padding: 10,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ fontSize: 12.5 }}>
+                            <strong>{trig.type}</strong> <span className="stage-subtitle">({trig.id})</span>
+                            {trig.humanText ? <div className="stage-subtitle">{trig.humanText}</div> : null}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={isTrigBusy}
+                            onClick={() => void handleCheckTrigger(editingRoutine.id, trig.id)}
+                          >
+                            <CheckCircle2 size={12} /> {isTrigBusy ? 'Checking…' : 'Check Trigger'}
+                          </button>
+                        </div>
+                        {trig.type === 'webhook' ? (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <input
+                              type="password"
+                              className="text-input"
+                              style={{ flex: 1, minWidth: 160, padding: '5px 8px', fontSize: 12 }}
+                              placeholder="New signing secret…"
+                              value={draft}
+                              onChange={(e) => setSigningSecretDrafts((prev) => ({ ...prev, [trig.id]: e.target.value }))}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              disabled={isTrigBusy || !draft.trim()}
+                              onClick={() => void handleSetSigningSecret(editingRoutine.id, trig.id, draft)}
+                            >
+                              Set Secret
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-quiet-danger"
+                              style={{ padding: '4px 8px', fontSize: 12 }}
+                              disabled={isTrigBusy}
+                              onClick={() => void handleDeleteSigningSecret(editingRoutine.id, trig.id)}
+                            >
+                              Remove Secret
+                            </button>
+                          </div>
+                        ) : null}
+                        {checkOut ? (
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: 8,
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'var(--bg-elevated)',
+                              border: '1px solid var(--border)',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 11.5,
+                              overflowX: 'auto',
+                            }}
+                          >
+                            {checkOut}
+                          </pre>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })() : null}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="btn" onClick={() => setFormOpen(false)}>Cancel</button>
               <button type="button" className="btn-caramel" disabled={saving} onClick={() => void handleSave()}>
@@ -1135,13 +1701,62 @@ export function RoutinesView({
                   <label>API Key</label>
                   <input className="text-input" readOnly value={webhookData.key} />
                 </div>
-                {webhookData.signingSecret ? (
-                  <div className="form-field">
-                    <label>Signing Secret</label>
-                    <input className="text-input" readOnly value={webhookData.signingSecret} />
-                  </div>
+                <div className="form-field">
+                  <label>Signing Secret</label>
+                  <input className="text-input" readOnly value={webhookData.signingSecret ?? '(none set)'} />
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    type="password"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    placeholder="Enter new signing secret…"
+                    value={webhookSecretDraft}
+                    onChange={(e) => setWebhookSecretDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={triggerBusyId === webhookTarget.triggerId || !webhookSecretDraft.trim()}
+                    onClick={() => void handleSetSigningSecret(webhookTarget.routine.id, webhookTarget.triggerId, webhookSecretDraft)}
+                  >
+                    Set Secret
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-quiet-danger"
+                    style={{ padding: '4px 8px', fontSize: 12 }}
+                    disabled={triggerBusyId === webhookTarget.triggerId || !webhookData.signingSecret}
+                    onClick={() => void handleDeleteSigningSecret(webhookTarget.routine.id, webhookTarget.triggerId)}
+                  >
+                    Remove Secret
+                  </button>
+                </div>
+                {triggerCheckResult[webhookTarget.triggerId] ? (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 8,
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11.5,
+                      overflowX: 'auto',
+                    }}
+                  >
+                    {triggerCheckResult[webhookTarget.triggerId]}
+                  </pre>
                 ) : null}
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={triggerBusyId === webhookTarget.triggerId}
+                    onClick={() => void handleCheckTrigger(webhookTarget.routine.id, webhookTarget.triggerId)}
+                  >
+                    <CheckCircle2 size={12} /> Check Trigger
+                  </button>
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"

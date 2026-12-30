@@ -1,28 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Ban,
   Bot as BotIcon,
   Calendar,
+  Check,
   CheckCircle2,
   CircleDot,
   Download,
   FileAudio,
   HardDrive,
+  KeyRound,
   Link2,
   LogOut,
+  Pause,
+  Pencil,
+  Play,
   Plus,
   RefreshCw,
+  Save,
   Send,
   Settings,
   SkipForward,
   Sparkles,
   Square,
   Trash2,
+  Unlink,
+  Users,
   Video,
   X,
 } from 'lucide-react';
 import type { AcornClient } from '../api/client.ts';
-import type { Bot, Meeting, MeetingSetup, UpcomingMeeting } from '../api/types.ts';
+import type { Bot, CalendarAccount, Meeting, MeetingSetup, UpcomingMeeting } from '../api/types.ts';
 import { MarkdownView } from '../components/MarkdownView.tsx';
 
 export interface MeetingsViewProps {
@@ -39,11 +48,13 @@ type MeetingsTab = 'meetings' | 'upcoming' | 'setup';
 type ExportFormat = 'md' | 'txt' | 'srt' | 'vtt' | 'json';
 
 const EXPORT_FORMATS: ExportFormat[] = ['md', 'txt', 'srt', 'vtt', 'json'];
-const ACTIVE_CALL_STATES = new Set(['joining', 'in_call', 'recording', 'live', 'waiting', 'active']);
+const ACTIVE_CALL_STATES = new Set(['joining', 'in_call', 'recording', 'live', 'waiting', 'active', 'paused']);
+const PAUSED_STATES = new Set(['paused']);
 
 interface TranscriptLine {
   id?: string;
   speaker: string;
+  speakerId?: string;
   time: string;
   text: string;
 }
@@ -129,11 +140,30 @@ export function MeetingsView({
   const [upcoming, setUpcoming] = useState<UpcomingMeeting[]>([]);
   const [loadingUpcoming, setLoadingUpcoming] = useState(false);
 
+  // Transcript & speaker editing state
+  const [editingSegId, setEditingSegId] = useState<string | null>(null);
+  const [editingSegText, setEditingSegText] = useState('');
+  const [editingSegSpeakerId, setEditingSegSpeakerId] = useState('');
+  const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
+  const [editingSpeakerName, setEditingSpeakerName] = useState('');
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
+
   // Setup tab state
   const [setup, setSetup] = useState<MeetingSetup | null>(null);
   const [loadingSetup, setLoadingSetup] = useState(false);
+  const [settingsJoinName, setSettingsJoinName] = useState('');
+  const [settingsAutoJoin, setSettingsAutoJoin] = useState(false);
+  const [settingsWriteNotes, setSettingsWriteNotes] = useState(true);
+  const [settingsLanguage, setSettingsLanguage] = useState('');
+  const [settingsBotId, setSettingsBotId] = useState('');
   const [joinerUrl, setJoinerUrl] = useState('');
   const [joinerKey, setJoinerKey] = useState('');
+  const [zoomClientId, setZoomClientId] = useState('');
+  const [zoomClientSecret, setZoomClientSecret] = useState('');
+  const [calendarAccounts, setCalendarAccounts] = useState<CalendarAccount[]>([]);
+  const [calAccountId, setCalAccountId] = useState('');
+  const [calCalendarId, setCalCalendarId] = useState('');
+  const [calUrl, setCalUrl] = useState('');
   const [feedUrl, setFeedUrl] = useState('');
   const [feedName, setFeedName] = useState('');
 
@@ -165,7 +195,19 @@ export function MeetingsView({
   }, [selected, transcriptLines]);
 
   const isActiveCall = Boolean(selected?.state && ACTIVE_CALL_STATES.has(selected.state.toLowerCase()));
+  const isPausedCall = Boolean(selected?.state && PAUSED_STATES.has(selected.state.toLowerCase()));
   const isFailedCall = Boolean(selected?.state && (selected.state === 'failed' || selected.state === 'error'));
+  const selectedSpeakers = selected?.speakers ?? [];
+  const selectedCalAccount = calendarAccounts.find((a) => a.id === calAccountId);
+
+  const applySetup = useCallback((next: MeetingSetup) => {
+    setSetup(next);
+    setSettingsJoinName(next.settings?.joinName ?? '');
+    setSettingsAutoJoin(Boolean(next.settings?.autoJoin));
+    setSettingsWriteNotes(next.settings?.writeNotes !== false);
+    setSettingsLanguage(next.settings?.language ?? '');
+    setSettingsBotId(next.settings?.botId ?? '');
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -181,13 +223,15 @@ export function MeetingsView({
   }, [bots, giveBotId, joinBotId]);
 
   const refreshMeeting = useCallback(
-    async (meetingId: string) => {
-      if (demoMode || !meetingId) return;
+    async (meetingId: string): Promise<Meeting | null> => {
+      if (demoMode || !meetingId) return null;
       try {
         const refreshed = await client.getMeeting(meetingId);
         setDetailMeeting(refreshed);
+        return refreshed;
       } catch {
         // Keep current view if refresh fails
+        return null;
       }
     },
     [client, demoMode],
@@ -209,6 +253,7 @@ export function MeetingsView({
         const mapped = (res.segments ?? []).map((seg) => ({
           id: seg.id,
           speaker: speakerMap.get(seg.speakerId) ?? seg.speakerId ?? 'Speaker',
+          speakerId: seg.speakerId,
           time: formatMs(seg.startMs),
           text: seg.text,
         }));
@@ -226,6 +271,12 @@ export function MeetingsView({
     setConfirmDelete(false);
     setNotesInstructions('');
     setNewActionText('');
+    setEditingSegId(null);
+    setEditingSegText('');
+    setEditingSegSpeakerId('');
+    setEditingSpeakerId(null);
+    setEditingSpeakerName('');
+    setMergeTargets({});
 
     if (!selectedSummary) {
       setDetailMeeting(null);
@@ -312,14 +363,18 @@ export function MeetingsView({
     if (demoMode) return;
     setLoadingSetup(true);
     try {
-      const res = await client.getMeetingSetup();
-      setSetup(res);
+      const [res, calOv] = await Promise.all([
+        client.getMeetingSetup(),
+        client.getCalendarsOverview().catch(() => null),
+      ]);
+      applySetup(res);
+      if (calOv?.accounts) setCalendarAccounts(calOv.accounts);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Failed to load meeting setup.');
     } finally {
       setLoadingSetup(false);
     }
-  }, [client, demoMode]);
+  }, [applySetup, client, demoMode]);
 
   useEffect(() => {
     if (tab === 'upcoming' && !demoMode) void loadUpcoming();
@@ -461,6 +516,55 @@ export function MeetingsView({
       onMeetingsChanged?.();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Failed to join meeting.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePauseMeeting = async () => {
+    if (!selected || demoMode) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.pauseMeeting(selected.id);
+      setDetailMeeting(updated);
+      setStatusMsg('Meeting paused.');
+      onMeetingsChanged?.();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to pause meeting.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeMeeting = async () => {
+    if (!selected || demoMode) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.resumeMeeting(selected.id);
+      setDetailMeeting(updated);
+      setStatusMsg('Meeting resumed.');
+      onMeetingsChanged?.();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to resume meeting.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAbandonMeeting = async () => {
+    if (!selected || demoMode) return;
+    if (!window.confirm(`Abandon meeting "${selected.title}"? Active capture will stop without finalizing.`)) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.abandonMeeting(selected.id);
+      setDetailMeeting(updated);
+      setStatusMsg('Meeting abandoned.');
+      onMeetingsChanged?.();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to abandon meeting.');
     } finally {
       setBusy(false);
     }
@@ -623,19 +727,8 @@ export function MeetingsView({
       return;
     }
 
-    const baseUrl = client.getBaseUrl();
-    const token = client.getToken();
-    const exportUrl = `${baseUrl}/api/meetings/${encodeURIComponent(selected.id)}/export?format=${format}`;
-
-    if (!token) {
-      window.open(exportUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-
     try {
-      const res = await fetch(exportUrl, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error(`Export failed (${res.status})`);
-      const blob = await res.blob();
+      const blob = await client.exportMeeting(selected.id, format);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -644,6 +737,94 @@ export function MeetingsView({
       URL.revokeObjectURL(url);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Export failed.');
+    }
+  };
+
+  const startEditSegment = (line: TranscriptLine) => {
+    if (!line.id) return;
+    setEditingSegId(line.id);
+    setEditingSegText(line.text);
+    setEditingSegSpeakerId(line.speakerId ?? '');
+  };
+
+  const cancelEditSegment = () => {
+    setEditingSegId(null);
+    setEditingSegText('');
+    setEditingSegSpeakerId('');
+  };
+
+  const handleSaveSegment = async (segId: string) => {
+    if (!selected || demoMode) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const patch: { text?: string; speakerId?: string } = { text: editingSegText };
+      if (editingSegSpeakerId) patch.speakerId = editingSegSpeakerId;
+      await client.editMeetingSegment(selected.id, segId, patch);
+      cancelEditSegment();
+      await loadTranscript(selected);
+      setStatusMsg('Transcript segment updated.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to update transcript segment.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameSpeaker = async (speakerId: string) => {
+    if (!selected || demoMode || !editingSpeakerName.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await client.editMeetingSpeaker(selected.id, speakerId, { name: editingSpeakerName.trim() });
+      setEditingSpeakerId(null);
+      setEditingSpeakerName('');
+      const refreshed = await refreshMeeting(selected.id);
+      await loadTranscript(refreshed ?? selected);
+      setStatusMsg('Speaker renamed.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to rename speaker.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSpeakerIsMe = async (speakerId: string, nextIsMe: boolean) => {
+    if (!selected || demoMode) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await client.editMeetingSpeaker(selected.id, speakerId, { isMe: nextIsMe });
+      const refreshed = await refreshMeeting(selected.id);
+      await loadTranscript(refreshed ?? selected);
+      setStatusMsg(nextIsMe ? 'Speaker marked as you.' : 'Speaker unmarked as you.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to update speaker.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMergeSpeaker = async (speakerId: string, mergeInto: string) => {
+    if (!selected || demoMode || !mergeInto) return;
+    const targetName = selectedSpeakers.find((s) => s.id === mergeInto)?.name || mergeInto;
+    if (!window.confirm(`Merge this speaker into "${targetName}"?`)) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await client.editMeetingSpeaker(selected.id, speakerId, { mergeInto });
+      setMergeTargets((prev) => {
+        const next = { ...prev };
+        delete next[speakerId];
+        return next;
+      });
+      const refreshed = await refreshMeeting(selected.id);
+      await loadTranscript(refreshed ?? selected);
+      setStatusMsg(`Speaker merged into "${targetName}".`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to merge speaker.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -675,7 +856,7 @@ export function MeetingsView({
     setStatusMsg(null);
     try {
       const updated = await client.installMeetingJoiner();
-      setSetup(updated);
+      applySetup(updated);
       setStatusMsg('Meeting joiner installation started.');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Failed to install joiner.');
@@ -690,12 +871,93 @@ export function MeetingsView({
     setStatusMsg(null);
     try {
       const updated = await client.connectMeetingJoiner(joinerUrl.trim(), joinerKey.trim());
-      setSetup(updated);
+      applySetup(updated);
       setJoinerUrl('');
       setJoinerKey('');
       setStatusMsg('Connected Attendee joiner.');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Failed to connect joiner.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (demoMode) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.patchMeetingSettings({
+        joinName: settingsJoinName.trim(),
+        autoJoin: settingsAutoJoin,
+        writeNotes: settingsWriteNotes,
+        language: settingsLanguage.trim(),
+        botId: settingsBotId || undefined,
+      });
+      applySetup(updated);
+      setStatusMsg('Meeting settings saved.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save meeting settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLinkCalendar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (demoMode) return;
+    const payload: Record<string, unknown> = {};
+    if (calAccountId.trim()) payload.accountId = calAccountId.trim();
+    if (calCalendarId.trim()) payload.calendarId = calCalendarId.trim();
+    if (calUrl.trim()) payload.url = calUrl.trim();
+    if (Object.keys(payload).length === 0) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.putMeetingCalendar(payload);
+      applySetup(updated);
+      setCalUrl('');
+      setStatusMsg('Calendar linked for meetings.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to link calendar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnlinkCalendar = async () => {
+    if (demoMode) return;
+    if (!window.confirm('Unlink the connected meeting calendar?')) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.deleteMeetingCalendar();
+      applySetup(updated);
+      setStatusMsg('Calendar unlinked.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to unlink calendar.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfigureZoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (demoMode || !zoomClientId.trim() || !zoomClientSecret.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.configureMeetingZoom({
+        clientId: zoomClientId.trim(),
+        clientSecret: zoomClientSecret.trim(),
+      });
+      applySetup(updated);
+      setZoomClientId('');
+      setZoomClientSecret('');
+      setStatusMsg('Zoom joiner credentials saved.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save Zoom credentials.');
     } finally {
       setBusy(false);
     }
@@ -707,12 +969,28 @@ export function MeetingsView({
     setStatusMsg(null);
     try {
       const updated = await client.addCalendarFeed(feedUrl.trim(), feedName.trim() || undefined);
-      setSetup(updated);
+      applySetup(updated);
       setFeedUrl('');
       setFeedName('');
       setStatusMsg('Calendar feed added.');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Failed to add calendar feed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteFeed = async (feedId: string, name: string) => {
+    if (demoMode) return;
+    if (!window.confirm(`Delete calendar feed "${name}"?`)) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const updated = await client.deleteCalendarFeed(feedId);
+      applySetup(updated);
+      setStatusMsg(`Deleted calendar feed "${name}".`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to delete calendar feed.');
     } finally {
       setBusy(false);
     }
@@ -927,14 +1205,43 @@ export function MeetingsView({
                       </sl-badge>
                     ) : null}
                     {isActiveCall && !demoMode ? (
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleLeaveMeeting()}
-                      >
-                        <LogOut size={12} /> Leave Call
-                      </button>
+                      <>
+                        {isPausedCall ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleResumeMeeting()}
+                          >
+                            <Play size={12} /> Resume
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy}
+                            onClick={() => void handlePauseMeeting()}
+                          >
+                            <Pause size={12} /> Pause
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleLeaveMeeting()}
+                        >
+                          <LogOut size={12} /> Leave Call
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleAbandonMeeting()}
+                        >
+                          <Ban size={12} /> Abandon
+                        </button>
+                      </>
                     ) : null}
                     {isFailedCall && !demoMode ? (
                       <button
@@ -1004,22 +1311,15 @@ export function MeetingsView({
                   </span>
                   <div className="badge-row">
                     {EXPORT_FORMATS.map((fmt) => (
-                      <a
+                      <button
                         key={fmt}
-                        href={
-                          demoMode
-                            ? '#'
-                            : `${client.getBaseUrl()}/api/meetings/${encodeURIComponent(selected.id)}/export?format=${fmt}`
-                        }
+                        type="button"
                         className="btn btn-sm"
-                        style={{ textDecoration: 'none', textTransform: 'uppercase' }}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          void handleExport(fmt);
-                        }}
+                        style={{ textTransform: 'uppercase' }}
+                        onClick={() => void handleExport(fmt)}
                       >
                         {fmt}
-                      </a>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -1154,23 +1454,230 @@ export function MeetingsView({
                       </button>
                     ) : null}
                   </div>
+                  {selectedSpeakers.length > 0 ? (
+                    <div
+                      style={{
+                        marginBottom: 12,
+                        padding: '8px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-subtle)',
+                      }}
+                    >
+                      <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5, marginBottom: 6 }}>
+                        <Users size={12} /> Speakers ({selectedSpeakers.length})
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {selectedSpeakers.map((sp) => {
+                          const others = selectedSpeakers.filter((o) => o.id !== sp.id);
+                          const isEditingSp = editingSpeakerId === sp.id;
+                          return (
+                            <div
+                              key={sp.id}
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                gap: 6,
+                                fontSize: 12.5,
+                              }}
+                            >
+                              {isEditingSp ? (
+                                <>
+                                  <input
+                                    className="text-input"
+                                    style={{ width: 150, padding: '3px 7px', fontSize: 12 }}
+                                    value={editingSpeakerName}
+                                    onChange={(e) => setEditingSpeakerName(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') void handleRenameSpeaker(sp.id);
+                                      if (e.key === 'Escape') {
+                                        setEditingSpeakerId(null);
+                                        setEditingSpeakerName('');
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={busy || !editingSpeakerName.trim()}
+                                    onClick={() => void handleRenameSpeaker(sp.id)}
+                                  >
+                                    <Check size={11} /> Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => {
+                                      setEditingSpeakerId(null);
+                                      setEditingSpeakerName('');
+                                    }}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <strong style={{ color: 'var(--accent)' }}>
+                                    {sp.name || sp.id}
+                                  </strong>
+                                  {sp.isMe ? <sl-badge variant="success">You</sl-badge> : null}
+                                  {!demoMode ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        style={{ padding: '2px 7px', fontSize: 11.5 }}
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setEditingSpeakerId(sp.id);
+                                          setEditingSpeakerName(sp.name || sp.id);
+                                        }}
+                                      >
+                                        <Pencil size={11} /> Rename
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm ${sp.isMe ? 'btn-primary' : ''}`}
+                                        style={{ padding: '2px 7px', fontSize: 11.5 }}
+                                        disabled={busy}
+                                        onClick={() => void handleToggleSpeakerIsMe(sp.id, !sp.isMe)}
+                                      >
+                                        {sp.isMe ? 'Unmark Me' : 'Mark as Me'}
+                                      </button>
+                                      {others.length > 0 ? (
+                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                          <select
+                                            className="text-input"
+                                            style={{ width: 'auto', padding: '2px 6px', fontSize: 11.5 }}
+                                            value={mergeTargets[sp.id] ?? ''}
+                                            onChange={(e) =>
+                                              setMergeTargets((prev) => ({
+                                                ...prev,
+                                                [sp.id]: e.target.value,
+                                              }))
+                                            }
+                                          >
+                                            <option value="">Merge into…</option>
+                                            {others.map((o) => (
+                                              <option key={o.id} value={o.id}>
+                                                {o.name || o.id}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm"
+                                            style={{ padding: '2px 7px', fontSize: 11.5 }}
+                                            disabled={busy || !mergeTargets[sp.id]}
+                                            onClick={() => void handleMergeSpeaker(sp.id, mergeTargets[sp.id] ?? '')}
+                                          >
+                                            Merge
+                                          </button>
+                                        </div>
+                                      ) : null}
+                                    </>
+                                  ) : null}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
                   {effectiveTranscript.length === 0 ? (
                     <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
                       {loadingTranscript ? 'Loading transcript…' : 'No transcript segments available yet.'}
                     </div>
                   ) : (
-                    effectiveTranscript.map((line, i) => (
-                      <div
-                        key={line.id ?? i}
-                        style={{ padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: 13.5 }}
-                      >
-                        <strong style={{ color: 'var(--accent)' }}>{line.speaker}</strong>{' '}
-                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginRight: 8 }}>
-                          {line.time}
-                        </span>
-                        <span>{line.text}</span>
-                      </div>
-                    ))
+                    effectiveTranscript.map((line, i) => {
+                      const isEditingSeg = Boolean(line.id && editingSegId === line.id);
+                      return (
+                        <div
+                          key={line.id ?? i}
+                          style={{
+                            padding: '6px 0',
+                            borderBottom: '1px solid var(--border)',
+                            fontSize: 13.5,
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          {isEditingSeg && line.id ? (
+                            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                {selectedSpeakers.length > 0 ? (
+                                  <select
+                                    className="text-input"
+                                    style={{ width: 'auto', padding: '3px 8px', fontSize: 12 }}
+                                    value={editingSegSpeakerId}
+                                    onChange={(e) => setEditingSegSpeakerId(e.target.value)}
+                                  >
+                                    {selectedSpeakers.map((sp) => (
+                                      <option key={sp.id} value={sp.id}>
+                                        {sp.name || sp.id}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : null}
+                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  {line.time}
+                                </span>
+                              </div>
+                              <textarea
+                                className="text-input"
+                                rows={2}
+                                style={{ width: '100%', padding: '5px 8px', fontSize: 13, resize: 'vertical' }}
+                                value={editingSegText}
+                                onChange={(e) => setEditingSegText(e.target.value)}
+                              />
+                              <div className="badge-row">
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  disabled={busy || !editingSegText.trim()}
+                                  onClick={() => void handleSaveSegment(line.id!)}
+                                >
+                                  <Check size={12} /> Save
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={cancelEditSegment}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div style={{ flex: 1 }}>
+                                <strong style={{ color: 'var(--accent)' }}>{line.speaker}</strong>{' '}
+                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginRight: 8 }}>
+                                  {line.time}
+                                </span>
+                                <span>{line.text}</span>
+                              </div>
+                              {!demoMode && line.id ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  style={{ padding: '2px 6px', fontSize: 11.5, flexShrink: 0 }}
+                                  disabled={busy}
+                                  title="Edit segment"
+                                  onClick={() => startEditSegment(line)}
+                                >
+                                  <Pencil size={11} /> Edit
+                                </button>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </>
@@ -1350,6 +1857,87 @@ export function MeetingsView({
               </div>
 
               <div className="panel-card">
+                <h3>Meeting Settings</h3>
+                <form
+                  onSubmit={handleSaveSettings}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                      gap: 10,
+                      alignItems: 'end',
+                    }}
+                  >
+                    <div className="form-field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="mtg-join-name">Bot Join Name</label>
+                      <input
+                        id="mtg-join-name"
+                        className="text-input"
+                        placeholder="Acorn Notetaker"
+                        value={settingsJoinName}
+                        onChange={(e) => setSettingsJoinName(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="mtg-language">Language</label>
+                      <input
+                        id="mtg-language"
+                        className="text-input"
+                        placeholder="e.g. en, de, auto"
+                        value={settingsLanguage}
+                        onChange={(e) => setSettingsLanguage(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="mtg-bot-id">Default Bot</label>
+                      <select
+                        id="mtg-bot-id"
+                        className="text-input"
+                        value={settingsBotId}
+                        onChange={(e) => setSettingsBotId(e.target.value)}
+                      >
+                        <option value="">Server default</option>
+                        {bots.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, fontSize: 13 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={settingsAutoJoin}
+                        onChange={(e) => setSettingsAutoJoin(e.target.checked)}
+                      />
+                      Auto-join scheduled meetings
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={settingsWriteNotes}
+                        onChange={(e) => setSettingsWriteNotes(e.target.checked)}
+                      />
+                      Automatically write summary notes
+                    </label>
+                  </div>
+                  <div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                    >
+                      <Save size={12} /> Save Settings
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="panel-card">
                 <h3>Attendee Joiner</h3>
                 <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>
                   {setup.joiner.message ?? 'Status reported by server.'}
@@ -1370,7 +1958,7 @@ export function MeetingsView({
                   ) : null}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
                   <input
                     className="text-input"
                     style={{ flex: 2, minWidth: 200, padding: '6px 10px', fontSize: 13 }}
@@ -1395,6 +1983,134 @@ export function MeetingsView({
                     Connect Joiner
                   </button>
                 </div>
+
+                <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                    <KeyRound size={13} color="var(--accent)" /> Zoom Joiner Credentials
+                  </div>
+                  <form
+                    onSubmit={handleConfigureZoom}
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
+                  >
+                    <input
+                      className="text-input"
+                      style={{ flex: 1, minWidth: 180, padding: '6px 10px', fontSize: 13 }}
+                      placeholder="Zoom Client ID"
+                      value={zoomClientId}
+                      onChange={(e) => setZoomClientId(e.target.value)}
+                    />
+                    <input
+                      type="password"
+                      className="text-input"
+                      style={{ flex: 1, minWidth: 180, padding: '6px 10px', fontSize: 13 }}
+                      placeholder="Zoom Client Secret"
+                      value={zoomClientSecret}
+                      onChange={(e) => setZoomClientSecret(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-sm"
+                      disabled={busy || !zoomClientId.trim() || !zoomClientSecret.trim()}
+                    >
+                      Save Zoom Credentials
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <div className="panel-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  <h3 style={{ margin: 0 }}>Calendar Link</h3>
+                  {setup.cal.connected ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busy}
+                      onClick={() => void handleUnlinkCalendar()}
+                    >
+                      <Unlink size={12} /> Unlink Calendar
+                    </button>
+                  ) : null}
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 10 }}>
+                  {setup.cal.connected ? 'Calendar is linked for upcoming calls.' : 'No calendar linked yet.'}
+                </div>
+                {setup.cal.problem ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 10 }}>
+                    Calendar issue: {setup.cal.problem}
+                  </div>
+                ) : null}
+                <form
+                  onSubmit={handleLinkCalendar}
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
+                >
+                  {calendarAccounts.length > 0 ? (
+                    <>
+                      <select
+                        className="text-input"
+                        style={{ flex: 1, minWidth: 180, padding: '6px 8px', fontSize: 13 }}
+                        value={calAccountId}
+                        onChange={(e) => {
+                          setCalAccountId(e.target.value);
+                          setCalCalendarId('');
+                        }}
+                      >
+                        <option value="">Select calendar account…</option>
+                        {calendarAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.provider})
+                          </option>
+                        ))}
+                      </select>
+                      {selectedCalAccount && selectedCalAccount.calendars.length > 0 ? (
+                        <select
+                          className="text-input"
+                          style={{ flex: 1, minWidth: 160, padding: '6px 8px', fontSize: 13 }}
+                          value={calCalendarId}
+                          onChange={(e) => setCalCalendarId(e.target.value)}
+                        >
+                          <option value="">All calendars</option>
+                          {selectedCalAccount.calendars.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                    </>
+                  ) : (
+                    <>
+                      <input
+                        className="text-input"
+                        style={{ flex: 1, minWidth: 150, padding: '6px 10px', fontSize: 13 }}
+                        placeholder="Account ID (optional)"
+                        value={calAccountId}
+                        onChange={(e) => setCalAccountId(e.target.value)}
+                      />
+                      <input
+                        className="text-input"
+                        style={{ flex: 1, minWidth: 150, padding: '6px 10px', fontSize: 13 }}
+                        placeholder="Calendar ID (optional)"
+                        value={calCalendarId}
+                        onChange={(e) => setCalCalendarId(e.target.value)}
+                      />
+                    </>
+                  )}
+                  <input
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 200, padding: '6px 10px', fontSize: 13 }}
+                    placeholder="Calendar URL (optional)"
+                    value={calUrl}
+                    onChange={(e) => setCalUrl(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy || (!calAccountId.trim() && !calCalendarId.trim() && !calUrl.trim())}
+                  >
+                    <Link2 size={12} /> Link Calendar
+                  </button>
+                </form>
               </div>
 
               <div className="panel-card">
@@ -1403,11 +2119,6 @@ export function MeetingsView({
                   State: <strong style={{ color: 'var(--text)' }}>{setup.transcriber.state}</strong>
                   {setup.transcriber.message ? ` — ${setup.transcriber.message}` : ''}
                 </div>
-                {setup.cal.problem ? (
-                  <div style={{ fontSize: 12.5, color: 'var(--danger)', marginTop: 8 }}>
-                    Calendar issue: {setup.cal.problem}
-                  </div>
-                ) : null}
               </div>
 
               <div className="panel-card">
@@ -1425,6 +2136,7 @@ export function MeetingsView({
                           display: 'flex',
                           justifyContent: 'space-between',
                           alignItems: 'center',
+                          gap: 8,
                           padding: '7px 10px',
                           borderRadius: 'var(--radius-sm)',
                           border: '1px solid var(--border)',
@@ -1440,11 +2152,23 @@ export function MeetingsView({
                             </span>
                           ) : null}
                         </div>
-                        {feed.problem ? (
-                          <span style={{ fontSize: 11.5, color: 'var(--danger)' }}>{feed.problem}</span>
-                        ) : (
-                          <sl-badge variant="success">OK</sl-badge>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {feed.problem ? (
+                            <span style={{ fontSize: 11.5, color: 'var(--danger)' }}>{feed.problem}</span>
+                          ) : (
+                            <sl-badge variant="success">OK</sl-badge>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            style={{ padding: '3px 7px' }}
+                            disabled={busy}
+                            title={`Delete ${feed.name}`}
+                            onClick={() => void handleDeleteFeed(feed.id, feed.name)}
+                          >
+                            <Trash2 size={12} /> Delete
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

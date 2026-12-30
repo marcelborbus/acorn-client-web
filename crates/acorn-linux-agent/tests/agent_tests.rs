@@ -80,10 +80,15 @@ async fn self_pid_is_refused_by_executor() {
 #[tokio::test]
 async fn reverse_proxy_and_agent_stop_endpoints_work() {
     // Spawn mock upstream Acorn server
-    let upstream = Router::new().route(
-        "/api/info",
-        get(|| async { Json(json!({ "name": "MockAcorn", "version": "0.4.4" })) }),
-    );
+    let upstream = Router::new()
+        .route(
+            "/api/info",
+            get(|| async { Json(json!({ "name": "MockAcorn", "version": "0.4.4" })) }),
+        )
+        .route(
+            "/rtc/validate",
+            get(|| async { Json(json!({ "rtc": "ok" })) }),
+        );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -148,6 +153,16 @@ async fn reverse_proxy_and_agent_stop_endpoints_work() {
         .await
         .unwrap();
     assert_eq!(resumed["stopped"], false);
+
+    let rtc: serde_json::Value = client
+        .get(format!("http://{p_addr}/rtc/validate"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rtc["rtc"], "ok");
 
     // Silence unused import warning
     let _ = (Body::empty(), Request::builder(), StatusCode::OK, ServeDir::new("."));

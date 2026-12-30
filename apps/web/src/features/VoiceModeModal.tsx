@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Room,
   RoomEvent,
+  Track,
   createLocalAudioTrack,
   type LocalAudioTrack,
   type RemoteParticipant,
+  type RemoteTrack,
 } from 'livekit-client';
-import { Hand, Mic, MicOff, PhoneOff, Radio, X } from 'lucide-react';
+import { Hand, Mic, MicOff, PhoneOff, Radio, RotateCcw, Volume2, X } from 'lucide-react';
 import type { Bot, VoiceSession } from '../api/types.ts';
 import { TangramAvatar } from '../components/TangramAvatar.tsx';
 
@@ -27,6 +29,20 @@ interface CaptionLine {
   text: string;
 }
 
+function resolveLiveKitUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    const isLocalHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    if (isLocalHost && parsed.pathname.startsWith('/rtc')) {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${window.location.host}${parsed.pathname}${parsed.search}`;
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function VoiceModeModal({
   open,
   bot,
@@ -44,10 +60,15 @@ export function VoiceModeModal({
   const [activity, setActivity] = useState<string>('idle');
   const [captions, setCaptions] = useState<CaptionLine[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [connectAttempt, setConnectAttempt] = useState(0);
 
   const roomRef = useRef<Room | null>(null);
   const localTrackRef = useRef<LocalAudioTrack | null>(null);
   const agentIdentityRef = useRef<string | null>(null);
+  const audioContainerRef = useRef<HTMLDivElement | null>(null);
+  const modeRef = useRef<VoiceMode>(mode);
+  modeRef.current = mode;
 
   const sendRpc = useCallback(
     async (method: string, payload: Record<string, unknown> = {}) => {
@@ -67,7 +88,16 @@ export function VoiceModeModal({
     [],
   );
 
+  const clearAttachedAudio = useCallback(() => {
+    const container = audioContainerRef.current;
+    if (!container) return;
+    for (const child of Array.from(container.children)) {
+      child.remove();
+    }
+  }, []);
+
   const disconnect = useCallback(async () => {
+    clearAttachedAudio();
     try {
       localTrackRef.current?.stop();
       localTrackRef.current = null;
@@ -79,13 +109,25 @@ export function VoiceModeModal({
     agentIdentityRef.current = null;
     setConnected(false);
     setPttHeld(false);
-  }, []);
+    setAudioBlocked(false);
+  }, [clearAttachedAudio]);
 
   const appendCaption = useCallback((speaker: string, text: string) => {
     setCaptions((prev) => [
       ...prev.slice(-18),
       { id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, speaker, text },
     ]);
+  }, []);
+
+  const enableAudioPlayback = useCallback(async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await room.startAudio();
+      setAudioBlocked(!room.canPlaybackAudio);
+    } catch {
+      setAudioBlocked(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -97,6 +139,8 @@ export function VoiceModeModal({
     let cancelled = false;
     setError(null);
     setCaptions([]);
+    setAudioBlocked(false);
+    setIsDemoSim(false);
     setAgentState('connecting');
     setActivity('joining');
 
@@ -106,7 +150,10 @@ export function VoiceModeModal({
         setConnected(true);
         setAgentState('listening');
         setActivity('ready (demo simulation)');
-        appendCaption(bot.name, `Hi! Voice Mode is running in Demo simulation. Hold Space for PTT, press M to mute, or Esc to exit.`);
+        appendCaption(
+          bot.name,
+          'Hi! Voice Mode is running in Demo simulation. Hold Space for PTT, press M to mute, or Esc to exit.',
+        );
         return;
       }
 
@@ -118,6 +165,24 @@ export function VoiceModeModal({
         if (cancelled) return;
         const room = new Room();
         roomRef.current = room;
+
+        room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
+          if (track.kind === Track.Kind.Audio) {
+            const el = track.attach();
+            el.autoplay = true;
+            audioContainerRef.current?.appendChild(el);
+          }
+        });
+
+        room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+          for (const el of track.detach()) {
+            el.remove();
+          }
+        });
+
+        room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+          setAudioBlocked(!room.canPlaybackAudio);
+        });
 
         room.on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
           if (changed['lk.agent.state']) {
@@ -143,7 +208,35 @@ export function VoiceModeModal({
           }
         });
 
-        await room.connect(session.url, session.token);
+        room.on(RoomEvent.Disconnected, () => {
+          if (!cancelled) {
+            clearAttachedAudio();
+            setConnected(false);
+            setActivity('disconnected');
+          }
+        });
+
+        const connectUrl = resolveLiveKitUrl(session.url);
+        await room.connect(connectUrl, session.token);
+
+        // Attach any audio tracks already published before listeners finished.
+        for (const p of room.remoteParticipants.values()) {
+          for (const pub of p.audioTrackPublications.values()) {
+            if (pub.track && pub.track.kind === Track.Kind.Audio) {
+              const el = pub.track.attach();
+              el.autoplay = true;
+              audioContainerRef.current?.appendChild(el);
+            }
+          }
+        }
+
+        try {
+          await room.startAudio();
+        } catch {
+          // browser autoplay may block until user gesture
+        }
+        setAudioBlocked(!room.canPlaybackAudio);
+
         const track = await createLocalAudioTrack({
           echoCancellation: true,
           noiseSuppression: true,
@@ -156,16 +249,16 @@ export function VoiceModeModal({
           setConnected(true);
           setAgentState('listening');
           setActivity('connected');
-          await sendRpc('acorn.mode', { mode });
+          await sendRpc('acorn.mode', { mode: modeRef.current });
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Unable to reach LiveKit room.');
-          setIsDemoSim(true);
-          setConnected(true);
-          setAgentState('listening');
-          setActivity('demo fallback');
-          appendCaption(bot.name, 'No LiveKit room available — switched to local interactive simulation.');
+          await disconnect();
+          setError(err instanceof Error ? err.message : 'Unable to connect to LiveKit voice room.');
+          setIsDemoSim(false);
+          setConnected(false);
+          setAgentState('error');
+          setActivity('connection failed');
         }
       }
     };
@@ -176,7 +269,7 @@ export function VoiceModeModal({
       cancelled = true;
       void disconnect();
     };
-  }, [open, bot, threadId, demoMode, onStartVoice, disconnect, appendCaption, sendRpc, mode]);
+  }, [open, bot, threadId, demoMode, connectAttempt, onStartVoice, disconnect, clearAttachedAudio, appendCaption, sendRpc]);
 
   const toggleMute = useCallback(async () => {
     const next = !muted;
@@ -190,6 +283,7 @@ export function VoiceModeModal({
   const changeMode = useCallback(
     async (next: VoiceMode) => {
       setMode(next);
+      modeRef.current = next;
       if (isDemoSim) {
         setActivity(`mode: ${next}`);
       } else {
@@ -200,14 +294,14 @@ export function VoiceModeModal({
   );
 
   const handlePttStart = useCallback(() => {
-    if (pttHeld) return;
+    if (pttHeld || (!connected && !isDemoSim)) return;
     setPttHeld(true);
     setAgentState('listening');
     setActivity('push-to-talk active');
     if (!isDemoSim) {
       void sendRpc('acorn.ptt.start');
     }
-  }, [pttHeld, isDemoSim, sendRpc]);
+  }, [pttHeld, connected, isDemoSim, sendRpc]);
 
   const handlePttEnd = useCallback(() => {
     if (!pttHeld) return;
@@ -267,17 +361,37 @@ export function VoiceModeModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+        <div ref={audioContainerRef} style={{ display: 'none' }} aria-hidden="true" />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
             <Radio size={16} color="var(--accent)" />
             Voice Mode — {bot.name}
           </strong>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
-        {error ? <div className="error-banner" style={{ marginTop: 10 }}>{error}</div> : null}
+        {error ? (
+          <div className="error-banner" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <span>{error}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setConnectAttempt((n) => n + 1)}
+            >
+              <RotateCcw size={13} /> Retry
+            </button>
+          </div>
+        ) : null}
+
+        {audioBlocked && connected ? (
+          <div style={{ marginTop: 10, display: 'flex', justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void enableAudioPlayback()}>
+              <Volume2 size={14} /> Enable Audio Playback
+            </button>
+          </div>
+        ) : null}
 
         <div className="voice-center">
           <TangramAvatar
@@ -288,11 +402,17 @@ export function VoiceModeModal({
             size={128}
           />
           <div className="badge-row" style={{ justifyContent: 'center' }}>
-            <sl-badge variant={connected ? 'success' : 'neutral'}>
-              {isDemoSim ? 'LiveKit Demo Simulation' : connected ? 'LiveKit Connected' : 'Connecting…'}
-            </sl-badge>
-            <sl-badge variant="primary">lk.agent.state: {agentState}</sl-badge>
-            <sl-badge variant="neutral">acorn.activity: {activity}</sl-badge>
+            <span className={`risk-badge ${error ? 'risk-high' : connected ? 'risk-low' : 'risk-medium'}`}>
+              {isDemoSim
+                ? 'LiveKit Demo Simulation'
+                : error
+                  ? 'Connection Failed'
+                  : connected
+                    ? 'LiveKit Connected'
+                    : 'Connecting…'}
+            </span>
+            <span className="approval-status-pill">lk.agent.state: {agentState}</span>
+            <span className="approval-status-pill">acorn.activity: {activity}</span>
           </div>
 
           <div className="theme-chips" style={{ marginTop: 4 }}>
@@ -310,7 +430,9 @@ export function VoiceModeModal({
 
           <div className="voice-captions">
             {captions.length === 0 ? (
-              <span style={{ color: 'var(--text-muted)' }}>Waiting for transcription…</span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {error ? 'Voice connection failed — click Retry to try again.' : 'Waiting for transcription…'}
+              </span>
             ) : (
               captions.map((line) => (
                 <div key={line.id} style={{ marginBottom: 4 }}>
@@ -324,6 +446,7 @@ export function VoiceModeModal({
             <button
               type="button"
               className={`btn ${muted ? 'btn-danger' : ''}`}
+              disabled={!connected}
               onClick={() => void toggleMute()}
             >
               {muted ? <MicOff size={15} /> : <Mic size={15} />}
@@ -333,6 +456,7 @@ export function VoiceModeModal({
             <button
               type="button"
               className={`btn ${pttHeld ? 'btn-primary' : ''}`}
+              disabled={!connected}
               onMouseDown={handlePttStart}
               onMouseUp={handlePttEnd}
               onMouseLeave={handlePttEnd}
@@ -344,6 +468,7 @@ export function VoiceModeModal({
             <button
               type="button"
               className="btn"
+              disabled={!connected}
               onClick={() => {
                 setAgentState('listening');
                 setActivity('interrupted');

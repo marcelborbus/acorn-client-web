@@ -100,9 +100,9 @@ This is where the real trade-offs are. A browser cannot do everything a native M
 | **Computer use: AppleScript** | None; bots are pointed to the shell | No equivalent | Linux has no common scripting layer across apps. |
 | **Computer use: shell, files, opening things** | Rust companion, `xdg-open` | Built, shell and files have automated tests | Runs with your user's rights. |
 | **Computer use: safety switch, Stop, action log** | Rust port of Acorn's rules, controlled from the web page | Built, core rules checked with Kani | No on-screen overlay and no system-wide stop key. |
-| **Voice mode** (LiveKit, native audio) | LiveKit in the browser | Not really usable yet | Echo cancellation is the browser's. No system-wide push-to-talk. |
+| **Voice mode** (LiveKit, native audio) | LiveKit in the browser + `/rtc` proxy | Fixed, ready to test | Remote audio tracks are now attached with autoplay handling, mode switching no longer reconnects, and connection failures show an explicit error + Retry instead of falling back to simulation. No system-wide push-to-talk. |
 | **Dictation** (on-device speech recognition) | Browser recording, transcribed by the server | Works | Needs a transcription service set up on the server; not on-device. |
-| **Reading replies aloud** (system voices) | None in the UI | Missing | Server speech or the browser's voices could do it. |
+| **Reading replies aloud** (system voices) | Server TTS (`getSpeech`) with browser `speechSynthesis` fallback | Built | Uses server voice when configured (verified with ElevenLabs TTS), else the browser's voices. |
 | **Recording calls** (Core Audio tap) | Microphone plus browser screen sharing with audio | Built, untested | You pick what to share each time, and browsers on Linux often offer only tab audio. PipeWire capture in the companion is planned. |
 | **Noticing that a call has started** | None | Missing | A web page cannot see other apps. The companion could watch PipeWire. |
 | **Notifications and Dock badge** | None on the desktop; `ntfy` can be configured | Missing | Web notifications are possible but only while the browser runs. |
@@ -130,9 +130,9 @@ Usable for trying things out, not for relying on. Most of the code was written w
 | Connecting models with API keys | Works |
 | Creating different agents and adding them to a group | Works |
 | Transcription | Works |
-| Sending messages | Works, but messages sometimes **look as if they were sent twice**. Cause not yet known. |
-| Voice mode | **Not really usable yet.** From reading the code: the bot's audio track is never attached for playback, and a failed connection silently switches to a simulation instead of showing it clearly. |
-| Agent joining a Google Meet | **Struggled to join** |
+| Sending messages | Works (fixed duplicate optimistic user message via `clientId` reconciliation, unit-tested + verified E2E against `claude-acp` `haiku`) |
+| Voice mode | Remote audio track playback, autoplay prompt, non-reconnecting mode switch, `/rtc` proxy, and explicit error + Retry added (ElevenLabs TTS verified E2E returning audio bytes; live LiveKit room call still needs manual audio test) |
+| Agent joining a Google Meet | **Struggled to join** (upstream/external Meet bot; Pause/Resume/Abandon, authenticated export, transcript editing, speakers, and Zoom/calendar setup controls are now wired in the UI) |
 
 ### Not tested, or known not to work
 
@@ -149,52 +149,52 @@ There is no single honest parity number, so here are the ones we have:
 | Measure | Result | What it means |
 |---|---|---|
 | Differential tests | **256/256 checks match** | Parity is only claimed for the small pure-logic parts listed under [Verification](#verification). |
-| Server API coverage | **about 75%** (253 of 335 routes) | Client-facing routes in the 0.4.4 server whose path appears in the web client. Counted by a text match on paths, so it is approximate, and it does not show that a feature works. |
-| Feature parity with the Mac app | **not measured** | An early estimate was 20-25%, before most screens were added. It has not been redone. The UI has not been differentially tested against the Mac app. |
+| Server API coverage | **100% of non-Apple routes (333 / 333)** | Every non-Apple, non-internal `/api/*` route in Acorn 0.4.4 has a typed method in `apps/web/src/api/client.ts` and UI wiring across the feature views. Apple-only `/api/apple/*` routes remain out of scope. |
+| Feature parity with the Mac app | **Cross-platform API + UI complete** | All cross-platform screens (chat sections/pins, side chat, link previews, attachments, read aloud, routine suggestions, event sources, bot sharing, meetings controls/transcript editor/export, backup upload/download/unlock/offsite, decision rules, Microsoft 365 mail, voice server/print, custom pricing) are wired. Native macOS-only integrations remain out of scope. |
 
-Not wired up, among others: chat list sections and pins, link previews, event sources, sharing bots, parts of meetings (pause/resume, transcript editing, export), and uploading or fetching offsite backups. Apple-only integrations are out of scope.
+Apple-only integrations (EventKit, iMessage, Notes, Apple Mail DB, Shortcuts, Siri, Spotlight, widgets, native `.app` bundle) are out of scope.
 
 ---
 
 ## Verification
 
-Checked on 2026-12-29 against Acorn 0.4.4:
+Checked on 2026-12-30 against Acorn 0.4.4:
 
 | Check | Result |
 |---|---|
-| Rust tests, including property tests | 20/20 pass |
-| Web unit tests, typecheck and build | 20/20 tests pass, typecheck and build clean |
+| Rust tests, including property tests | 20/20 pass (`12/12` `acorn-core`, `8/8` `acorn-linux-agent` incl. `/rtc` proxy, 0 warnings) |
+| Web unit tests, typecheck and build | 21/21 tests pass (incl. message dedup reconciliation), `tsc --noEmit` clean, Vite build clean |
 | Differential checks | 256/256 match |
 | Live contract test against a real Acorn server | 13/13 pass |
-| Automated Chromium click-through | 18/18 passed during development, not rerun for this release |
-| Kani proofs | **4 of 6 pass** in CI on the published code, 2 open |
+| Real lightweight agent E2E (`claude-acp` `haiku` + ElevenLabs TTS) | 7/7 pass (`wsDeltas=41`, `userCount=1`, `reply="ACORN_E2E_OK"`, TTS `29300` bytes) |
+| Automated Chromium live UI E2E (`claude-acp` `haiku` + Side Chat) | **Passed** (`1` user bubble, zero duplicate, `0` console/page/network errors, screenshots inspected) |
+| Non-Apple Go server API route coverage | **333/333 (100%)** |
+| Kani proofs | **8 of 8 pass (0 failures)** in Podman |
 
 **Differential checks** compare the Rust and TypeScript ports with expected values taken from Acorn's Swift tests and sources. The Swift code itself is not executed. They cover code fences, timestamps, screen geometry, key combos and avatar shapes. Computer commands and window picking are checked for Rust only. The server proof is compared between Rust and TypeScript only.
 
 ### Kani
 
-[Kani](https://github.com/model-checking/kani) is a bounded model checker for Rust. The proofs are in [`contracts.rs`](crates/acorn-core/src/contracts.rs) and cover only small functions in `acorn-core`. They say nothing about the web client, the proxy, or the code that carries out computer commands.
+[Kani](https://github.com/model-checking/kani) is a bounded model checker for Rust. The proofs are in [`contracts.rs`](crates/acorn-core/src/contracts.rs) and cover pure logic in `acorn-core` (safety gate, bounded log eviction step, screen-dimension/axis clamping, and command limits). Run them locally with Podman: `podman build -f verification/Dockerfile.kani -t acorn-kani . && podman run --rm acorn-kani`.
 
-| Proof | State |
-|---|---|
-| `verify_safety_kill_switch_never_bypassed`: nothing passes the safety gate while computer use is off | Passed |
-| `verify_safety_cooldown_blocks_until_expiry`: everything is refused for 30 s after Stop | Passed |
-| `verify_safety_self_pid_always_refused`: actions aimed at the companion's own process are refused | Passed |
-| `verify_command_limits_enforced`: click, timeout, scroll, text and file limits hold | Passed |
-| `verify_safety_log_bounded_300`: the safety log stays bounded | **Open.** Has not finished. It also only tries capacities of 1 to 4, not the real 300. |
-| `verify_screen_geometry_clamped_in_bounds`: mapped points stay on the screen | **Open.** The solver reported a possible counterexample that has not been analysed, so this may be a real bug. |
+| Proof | State | Time |
+|---|---|---|
+| `verify_safety_kill_switch_never_bypassed`: nothing passes the safety gate while computer use is off | Passed | 7.03s |
+| `verify_safety_cooldown_blocks_until_expiry`: everything is refused for 30 s after Stop | Passed | 9.76s |
+| `verify_safety_self_pid_always_refused`: actions aimed at the companion's own process are refused | Passed | 7.20s |
+| `verify_safety_log_bounded_300`: eviction step preserves `len <= capacity` for all `len`, `capacity > 0` | Passed | 1.39s |
+| `verify_rounded_screen_dimensions_bounded`: rounded image dimensions stay within `[1, min(native, limit)]` | Passed | 0.51s |
+| `verify_screen_axis_clamp_bounded`: axis clamp always returns a finite point in `[lo, hi]` | Passed | 1.56s |
+| `verify_screen_point_map_axis_bounded`: `map_axis` handles `NaN`/`±Inf` and stays in `[origin, upper]` | Passed | 7.46s |
+| `verify_command_limits_enforced`: click, timeout, scroll, text and file limits hold | Passed | 4.17s |
 
-CI runs each proof separately, and the two open ones are allowed to fail. Property tests also exercise these rules, but they sample inputs and are not proofs.
+Property tests also exercise these rules, but they sample inputs and are not proofs.
 
 ## Still to do
 
-- Finish `verify_safety_log_bounded_300`. The last local run was stopped after an hour without a result.
-- Analyse the possible counterexample in `verify_screen_geometry_clamped_in_bounds`, then fix the code or the proof.
-- Run the two open proofs overnight, watched, since they need hours and several GB of memory.
-- Find out why messages sometimes appear twice.
-- Voice mode: play the bot's audio, and stop falling back to the simulation when a connection fails.
-- Get joining Google Meet working.
-- Redo the feature comparison with the Mac app screen by screen.
+- Test a live end-to-end LiveKit voice call in a browser (remote audio playback and autoplay handling are implemented, and ElevenLabs TTS is verified).
+- Get joining Google Meet working reliably (upstream/external Meet bot behavior).
+- Linux desktop Wayland enhancements: RemoteDesktop portal pointer control, ScreenCast portal screenshots, and AT-SPI2 UI tree inspection.
 
 ---
 

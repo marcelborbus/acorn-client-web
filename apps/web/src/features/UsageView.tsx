@@ -101,6 +101,11 @@ export function UsageView({ client, bots, demoMode }: UsageViewProps) {
   const [botLimitDrafts, setBotLimitDrafts] = useState<Record<string, { limit: string; fallback: boolean }>>({});
   const [savingSpend, setSavingSpend] = useState(false);
 
+  const [prices, setPrices] = useState<{ refresh: boolean; asOf: string } | null>(null);
+  const [pricesRefreshDraft, setPricesRefreshDraft] = useState(false);
+  const [loadingPrices, setLoadingPrices] = useState(false);
+  const [savingPrices, setSavingPrices] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -187,6 +192,25 @@ export function UsageView({ client, bots, demoMode }: UsageViewProps) {
     }
   }, [bots, client, demoMode, syncSpendingDrafts]);
 
+  const loadPrices = useCallback(async () => {
+    if (demoMode) {
+      const mock = { refresh: true, asOf: new Date().toISOString().slice(0, 10) };
+      setPrices(mock);
+      setPricesRefreshDraft(mock.refresh);
+      return;
+    }
+    setLoadingPrices(true);
+    try {
+      const res = await client.getUsagePrices();
+      setPrices(res);
+      setPricesRefreshDraft(Boolean(res.refresh));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load model pricing settings.');
+    } finally {
+      setLoadingPrices(false);
+    }
+  }, [client, demoMode]);
+
   useEffect(() => {
     void loadUsage(range);
   }, [range, loadUsage]);
@@ -194,7 +218,30 @@ export function UsageView({ client, bots, demoMode }: UsageViewProps) {
   useEffect(() => {
     void loadLimits(false);
     void loadSpending();
-  }, [loadLimits, loadSpending]);
+    void loadPrices();
+  }, [loadLimits, loadSpending, loadPrices]);
+
+  const handleSavePrices = async () => {
+    setError(null);
+    setStatusMsg(null);
+    if (demoMode) {
+      const next = { refresh: pricesRefreshDraft, asOf: new Date().toISOString().slice(0, 10) };
+      setPrices(next);
+      setStatusMsg('Demo mode: model pricing preference saved locally.');
+      return;
+    }
+    setSavingPrices(true);
+    try {
+      const updated = await client.putUsagePrices(pricesRefreshDraft);
+      setPrices(updated);
+      setPricesRefreshDraft(Boolean(updated.refresh));
+      setStatusMsg('Model pricing settings saved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save model pricing settings.');
+    } finally {
+      setSavingPrices(false);
+    }
+  };
 
   const handleSaveGlobalSpending = async () => {
     setError(null);
@@ -544,6 +591,48 @@ export function UsageView({ client, bots, demoMode }: UsageViewProps) {
             </div>
           ) : (
             <div className="stage-subtitle">Loading spending settings…</div>
+          )}
+        </div>
+        {/* Model Pricing */}
+        <div className="panel-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <DollarSign size={16} color="var(--accent)" /> Model Pricing
+            </h3>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loadingPrices}
+              onClick={() => void loadPrices()}
+            >
+              <RefreshCw size={12} /> {loadingPrices ? 'Loading…' : 'Reload'}
+            </button>
+          </div>
+          {prices ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 16 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 600, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={pricesRefreshDraft}
+                  onChange={(e) => setPricesRefreshDraft(e.target.checked)}
+                />
+                Refresh pricing automatically
+              </label>
+              <span className="stage-subtitle">
+                As of: <strong>{prices.asOf || '—'}</strong>
+              </span>
+              <button
+                type="button"
+                className="btn-caramel"
+                style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                disabled={savingPrices}
+                onClick={() => void handleSavePrices()}
+              >
+                <Save size={13} /> {savingPrices ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          ) : (
+            <div className="stage-subtitle">Loading model pricing…</div>
           )}
         </div>
       </div>

@@ -1,11 +1,12 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AcornClient, buildChatSummaries } from './api/client.ts';
+import { AcornClient, buildChatSummaries, reconcileThreadItem } from './api/client.ts';
 import type {
   AgentStatus,
   ApprovalDecision,
   AudioDevice,
   Bot,
   Brain,
+  ChatList,
   ChatSummary,
   ColorMode,
   FileEntry,
@@ -29,6 +30,7 @@ import { CommandPalette } from './features/CommandPalette.tsx';
 import { GroupFormModal } from './features/GroupFormModal.tsx';
 import { PairingView } from './features/PairingView.tsx';
 import type { SettingsSectionKey } from './features/SettingsView.tsx';
+import { SideChatDrawer } from './features/SideChatDrawer.tsx';
 import { ThreadView } from './features/ThreadView.tsx';
 import {
   DEMO_AGENT_STATUS,
@@ -139,6 +141,8 @@ export function App() {
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
   const [brainPickerOpen, setBrainPickerOpen] = useState(false);
+  const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [chatList, setChatList] = useState<ChatList | undefined>(undefined);
 
   const [bots, setBots] = useState<Bot[]>(() => (localStorage.getItem(STORAGE_DEMO) === 'true' ? DEMO_BOTS : []));
   const [groups, setGroups] = useState<Group[]>(() => (localStorage.getItem(STORAGE_DEMO) === 'true' ? DEMO_GROUPS : []));
@@ -224,6 +228,7 @@ export function App() {
     const liveBots = b.status === 'fulfilled' ? b.value : [];
     const liveGroups = gr.status === 'fulfilled' ? gr.value : [];
     const liveChatList = cl.status === 'fulfilled' ? cl.value : undefined;
+    if (cl.status === 'fulfilled') setChatList(cl.value);
     if (b.status === 'fulfilled') setBots(liveBots);
     if (gr.status === 'fulfilled') setGroups(liveGroups);
     if (b.status === 'fulfilled' || gr.status === 'fulfilled') {
@@ -326,9 +331,7 @@ export function App() {
       case 'item.upsert':
         setItemsByThread((prev) => {
           const list = prev[ev.item.threadId] ?? [];
-          const idx = list.findIndex((x) => x.id === ev.item.id);
-          const next = idx >= 0 ? list.map((x, i) => (i === idx ? ev.item : x)) : [...list, ev.item];
-          return { ...prev, [ev.item.threadId]: next };
+          return { ...prev, [ev.item.threadId]: reconcileThreadItem(list, ev.item) };
         });
         if (ev.item.status !== 'streaming') {
           setStreamingThreadId((curr) => (curr === ev.item.threadId ? null : curr));
@@ -536,8 +539,13 @@ export function App() {
   ) => {
     if (!selectedChat) return;
     const threadId = selectedChat.id;
+    const clientId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const userItem: Item = {
-      id: `user-${Date.now()}`,
+      id: `optimistic-${clientId}`,
+      clientId,
       threadId,
       role: 'user',
       text: files.length > 0 ? `${text}\n\n_(Attached: ${files.map((f) => f.name).join(', ')})_` : text,
@@ -598,9 +606,17 @@ export function App() {
         const att = await clientRef.current.uploadFile(f);
         uploaded.push({ id: att.id });
       }
-      await clientRef.current.sendMessage(threadId, text, {
+      const created = await clientRef.current.sendMessage(threadId, text, {
         attachments: uploaded,
         replyTo,
+        clientId,
+      });
+      setItemsByThread((prev) => {
+        const list = prev[threadId] ?? [];
+        return {
+          ...prev,
+          [threadId]: reconcileThreadItem(list, { ...created, clientId: created.clientId ?? clientId }),
+        };
       });
     } catch {
       setStreamingThreadId(null);
@@ -632,6 +648,19 @@ export function App() {
         wsState={wsState}
         inboxCount={inboxCount}
         disabledFeatures={disabledFeatures}
+        chatList={chatList}
+        client={clientRef.current}
+        onChatListChanged={() => {
+          if (!demoMode) void refreshBotsAndChats(clientRef.current);
+        }}
+        onMarkUnread={(tid) => {
+          if (!demoMode) {
+            void clientRef.current
+              .markUnread(tid)
+              .then(() => refreshBotsAndChats(clientRef.current))
+              .catch(() => undefined);
+          }
+        }}
         onSelectSection={setSection}
         onSelectSettingsTab={handleOpenSettingsTab}
         onSelectChat={handleSelectChat}
@@ -654,12 +683,47 @@ export function App() {
               bot={selectedBot}
               bots={bots}
               skills={skills}
+              client={clientRef.current}
+              demoMode={demoMode}
               items={itemsByThread[selectedChatId] ?? []}
               queue={queueByThread[selectedChatId] ?? []}
               isStreaming={streamingThreadId === selectedChatId}
               inspectorOpen={inspectorOpen}
               onToggleInspector={() => setInspectorOpen((o) => !o)}
               onSendMessage={handleSendMessage}
+              onSuggestNext={async () => {
+                if (!selectedChat) return null;
+                if (demoMode) return 'Sounds great — go ahead and confirm it.';
+                const res = await clientRef.current.suggestNext(selectedChat.id);
+                return res.text || null;
+              }}
+              onReorderQueue={(itemIds) => {
+                if (!selectedChat) return;
+                if (!demoMode) {
+                  void clientRef.current.reorderQueue(selectedChat.id, itemIds).catch(() => undefined);
+                }
+                setQueueByThread((prev) => {
+                  const list = prev[selectedChat.id] ?? [];
+                  const byId = new Map(list.map((m) => [m.id, m]));
+                  const reordered = itemIds.map((id) => byId.get(id)).filter((m): m is QueuedMessage => Boolean(m));
+                  return { ...prev, [selectedChat.id]: reordered.length === list.length ? reordered : list };
+                });
+              }}
+              onActRoutineSuggestion={(itemId, action) => {
+                if (!demoMode) {
+                  void clientRef.current
+                    .actRoutineSuggestion(itemId, action)
+                    .then(() => {
+                      if (action === 'add') void refreshRoutines(clientRef.current);
+                    })
+                    .catch(() => undefined);
+                }
+              }}
+              onDismissSignIn={(itemId) => {
+                if (!demoMode) {
+                  void clientRef.current.dismissSignInItem(itemId).catch(() => undefined);
+                }
+              }}
               onCancelTurn={() => {
                 if (!demoMode && selectedChat) {
                   void clientRef.current.cancelTurn(selectedChat.id);
@@ -812,9 +876,10 @@ export function App() {
                 onFreshSession={() => {
                   if (!demoMode) void clientRef.current.freshSession(selectedBot.id);
                 }}
-                onAskSide={() => {
-                  if (!demoMode) void clientRef.current.openSideChat(selectedBot.id, 'Quick side question');
+                onUndoFresh={() => {
+                  if (!demoMode) void clientRef.current.undoFreshSession(selectedBot.id);
                 }}
+                onAskSide={() => setSideChatOpen(true)}
               />
             ) : null}
           </div>
@@ -1087,6 +1152,23 @@ export function App() {
           setBrainPickerOpen(false);
           setSettingsSection('brains');
           setSection('settings');
+        }}
+      />
+
+      <SideChatDrawer
+        open={sideChatOpen}
+        bot={selectedBot}
+        client={clientRef.current}
+        demoMode={demoMode}
+        onClose={() => setSideChatOpen(false)}
+        onMoved={() => {
+          setSideChatOpen(false);
+          if (!demoMode && selectedChatId) {
+            void clientRef.current
+              .getThreadItems(selectedChatId)
+              .then((items) => setItemsByThread((prev) => ({ ...prev, [selectedChatId]: items })))
+              .catch(() => undefined);
+          }
         }}
       />
 

@@ -1,4 +1,5 @@
-import { Clock, FileText, Folder, Pin, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Clock, FileText, Folder, Pin, Sparkles, Undo2 } from 'lucide-react';
 import type { Bot, Brain, FileEntry, MemoryItem, Routine } from '../api/types.ts';
 
 export interface BotInspectorProps {
@@ -14,7 +15,21 @@ export interface BotInspectorProps {
   onOpenSection?: (section: 'memory' | 'routines' | 'files') => void;
   onCompactSession: () => void;
   onFreshSession: () => void;
+  onUndoFresh?: () => void;
   onAskSide: () => void;
+}
+
+function shortFileTime(raw?: string): string {
+  if (!raw) return '';
+  if (!raw.includes('T')) return raw;
+  const ms = Date.parse(raw);
+  if (Number.isNaN(ms)) return raw;
+  const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return `${Math.floor(diffHr / 24)}d`;
 }
 
 function stateLabel(state: string): { text: string; tone: 'idle' | 'busy' | 'warn' | 'fail' } {
@@ -50,8 +65,15 @@ export function BotInspector({
   onOpenSection,
   onCompactSession,
   onFreshSession,
+  onUndoFresh,
   onAskSide,
 }: BotInspectorProps) {
+  const [freshClicked, setFreshClicked] = useState(false);
+
+  useEffect(() => {
+    setFreshClicked(false);
+  }, [bot?.id]);
+
   if (!bot) return null;
 
   const activeBrain = brains.find((b) => b.id === bot.brainId) ?? brains[0];
@@ -115,9 +137,35 @@ export function BotInspector({
           <button type="button" className="inspector-pill-btn" onClick={onCompactSession}>
             Compact
           </button>
-          <button type="button" className="inspector-pill-btn" onClick={onFreshSession}>
+          <button
+            type="button"
+            className="inspector-pill-btn"
+            onClick={() => {
+              setFreshClicked(true);
+              onFreshSession();
+            }}
+          >
             Start Fresh
           </button>
+          {onUndoFresh ? (
+            <button
+              type="button"
+              className="inspector-pill-btn"
+              onClick={() => {
+                setFreshClicked(false);
+                onUndoFresh();
+              }}
+              style={
+                freshClicked
+                  ? { borderColor: 'var(--accent)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 4 }
+                  : { display: 'inline-flex', alignItems: 'center', gap: 4 }
+              }
+              title="Restore previous session before Start Fresh"
+            >
+              <Undo2 size={11} />
+              Undo Fresh
+            </button>
+          ) : null}
           <button type="button" className="inspector-pill-btn" onClick={onAskSide}>
             Ask on the Side...
           </button>
@@ -210,7 +258,7 @@ export function BotInspector({
                   <FileText size={13} className="inspector-row-icon" />
                 )}
                 <span className="inspector-file-name">{f.name}</span>
-                <span className="inspector-row-time">{f.updatedLabel ?? ''}</span>
+                <span className="inspector-row-time">{shortFileTime(f.updatedLabel)}</span>
               </div>
             ))}
         </div>
